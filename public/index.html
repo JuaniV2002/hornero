@@ -410,6 +410,7 @@ li:last-child>.row{border-bottom:0}
       <label class="lbl" for="qty">Cantidad (opcional)</label>
       <input class="field" id="qty" name="quantity" type="text" placeholder="Ej.: para 4, o 1 kg" autocomplete="off" enterkeyhint="go" maxlength="60">
       <button class="btn btn-main btn-wide" id="ask-btn">Ver cómo hornearlo</button>
+      <button class="quiet" type="button" id="ask-mine">Ya tengo la receta</button>
     </form>
     <p class="err" id="ask-err" role="alert" hidden></p>
     <div class="ficha wait" id="wait" role="status" hidden></div>
@@ -821,8 +822,8 @@ function show(view, back) {
   $('bell').hidden = view === 'gate';
   const form = view === 'rnew' || view === 'redit';
   $('back').hidden = view !== 'plan' && view !== 'today' && view !== 'cook' && !form;
-  $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : form || from === 'book' ? 'Cuaderno' : 'Cocinar';
-  const tab = view === 'cook' ? lit && lit.dataset.go : view === 'plan' || (view === 'redit' && editRow) ? from : form ? 'book' : view === 'today' ? 'home' : view;
+  $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : from === 'book' ? 'Cuaderno' : 'Cocinar';
+  const tab = view === 'cook' ? lit && lit.dataset.go : view === 'plan' || form ? from : view === 'today' ? 'home' : view;
   paintLive();
   if (view !== 'cook') paintCookStart();
   if (view === 'home') { paintUsing(); paintIdeas(); } // the Cuaderno may have changed since it was typed; the slot is read now
@@ -1297,7 +1298,7 @@ $('f-all').addEventListener('change', renderBook);
 $('f-fav').addEventListener('change', renderBook);
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => show(t.dataset.go));
 $('back').addEventListener('click', () => {
-  if (!$('v-rnew').hidden) show('book', true);
+  if (!$('v-rnew').hidden) show(from, true);
   else if (!$('v-redit').hidden) leaveRedit();
   else if (!$('v-cook').hidden) leaveCook();
   else show(from, true);
@@ -1499,7 +1500,8 @@ function rnewBusy(on) {
   for (const id of ['rnew', 'rnew-or', 'rnew-file', 'rnew-hand']) $(id).hidden = on;
   $('rnew-wait').hidden = !on;
 }
-function openRnew() {
+function openRnew(origin) { // from the Cuaderno the listener passes a click event
+  from = origin === 'home' ? 'home' : 'book';
   rnewBusy(false);
   $('rnew-err').hidden = true;
   show('rnew');
@@ -1545,6 +1547,7 @@ $('rphoto').addEventListener('change', () => {
   if (file) readRecipe(() => photoData(file));
 });
 $('rnew-hand').addEventListener('click', () => openRedit(null, {}));
+$('ask-mine').addEventListener('click', () => openRnew('home'));
 
 const lines = (v) => v.split('\n').map((l) => l.trim()).filter(Boolean);
 const reditFields = ['r-title', 'r-yield', 'r-ing', 'r-steps'];
@@ -1575,7 +1578,7 @@ function fillRedit(f) {
 function leaveRedit() {
   if (editRow) { show('plan'); return; }
   if ($('redit-wait').hidden && reditFields.some((id) => $(id).value.trim()) && !confirm('¿Descartar esta receta?')) return;
-  show('book', true);
+  show(from, true);
 }
 $('redit-drop').addEventListener('click', leaveRedit);
 $('redit').addEventListener('submit', async (e) => {
@@ -1605,7 +1608,7 @@ $('redit').addEventListener('submit', async (e) => {
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
       if (rows) rows = [row, ...rows.filter((r) => r.id !== row.id)];
       keep();
-      if (here()) openPlan(row, 'book', true);
+      if (here()) openPlan(row, from, true);
       else if (!$('v-book').hidden) renderBook();
     }
     toast('Receta guardada');
