@@ -155,8 +155,14 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .oven .halo{fill:none;stroke:#FF6A1A;stroke-width:9;stroke-linecap:round;opacity:0}
 .oven .on .core{stroke:#FFC07E}
 .oven .on .halo{opacity:.42;animation:heat .9s ease-out}
-.oven .fan{fill:none;stroke:#5E4E43;stroke-width:1.6;stroke-linecap:round;transform-box:fill-box;transform-origin:center}
-.oven .fan.on{stroke:#CFC6B8;animation:spin 3s linear infinite}
+.oven .fan{fill:#5E4E43;fill-rule:evenodd;transform-box:fill-box;transform-origin:center}
+.oven .fan.on{fill:#CFC6B8;animation:spin 3s linear infinite}
+.oven .turn,.oven .frost{display:none;fill:none;stroke:#CFC6B8;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.oven .frost{stroke:#C3DCEA;stroke-width:1.1}
+.oven .frost .barb{stroke-width:.7}
+.oven .el-ring:not(.on) .core{stroke-width:1.8}
+.oven .frost .drop{fill:#C3DCEA;stroke:none}
+.oven .turn.on,.oven .frost.on{display:inline}
 .oven .rail{stroke:#8E857A;stroke-width:1.6}
 .oven .rack{stroke:#EFEAE0;stroke-width:2.2;stroke-linecap:round}
 .oven .tray{fill:#D5CDBF}
@@ -488,7 +494,9 @@ li:last-child>.row{border-bottom:0}
     <g class="el el-top2"><path class="halo" d="M50 25.5h42"/><path class="core" d="M50 25.5h42"/></g>
     <g class="el el-bot"><path class="halo" d="M38 94h66"/><path class="core" d="M38 94h66"/></g>
     <g class="el el-ring"><circle class="halo" cx="71" cy="59" r="13"/><circle class="core" cx="71" cy="59" r="13"/></g>
-    <g class="fan"><circle cx="71" cy="59" r="8"/><path d="M71 52v14M64 59h14"/></g>
+    <path class="fan" d="M73.1 56.9Q76.1 54.4 79.8 59.9Q74.9 59.5 73.1 61.1Q75.6 64.1 70.1 67.8Q70.5 62.9 68.9 61.1Q65.9 63.6 62.2 58.1Q67.1 58.5 68.9 56.9Q66.4 53.9 71.9 50.2Q71.5 55.1 73.1 56.9zM72.1 59a1.1 1.1 0 1 0-2.2 0a1.1 1.1 0 1 0 2.2 0z"/>
+    <path class="turn" d="M33.5 59h6.5M37.7 56.8l2.3 2.2-2.3 2.2M108.5 59h-6.5M104.3 56.8l-2.3 2.2 2.3 2.2"/>
+    <g class="frost"><path d="M67.5 81.9v9.2M71.5 84.2l-8 4.6M71.5 88.8l-8-4.6"/><path class="barb" d="M65.9 82.4l1.6 1.2 1.6-1.2M70.2 83l-.2 2 1.9.9M71.9 87.1l-1.9.9.2 2M69.1 90.6l-1.6-1.2-1.6 1.2M64.8 90l.2-2-1.9-.9M63.1 85.9l1.9-.9-.2-2"/><path class="drop" d="M76 86.3c1.2 1.7 1.8 2.5 1.8 3.4a1.8 1.8 0 0 1-3.6 0c0-.9.6-1.7 1.8-3.4z"/></g>
     <path class="rail" d="M28 38h5M109 38h5M28 52h5M109 52h5M28 66h5M109 66h5M28 80h5M109 80h5"/>
     <g class="load">
       <path class="rack" d="M32 0h78"/>
@@ -527,24 +535,25 @@ li:last-child>.row{border-bottom:0}
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
 
-// Copy of PROGRAMS in src/oven.js: [name, heating elements]. t top outer, T top inner, b bottom, r ring, f fan.
+// Copy of PROGRAMS in src/oven.js: [name, what the manual's symbol shows]. t top outer, T top inner, b bottom, r ring, f fan,
+// s spit turning, d defrost mark.
 const PROGRAMS = {
-  P01: ['Convencional con convección', 'tbf'],
-  P02: ['Convencional', 'tb'],
+  P01: ['Convencional con convección', 'Tbf'],
+  P02: ['Convencional', 'Tb'],
   P03: ['Convección + resistencia inferior', 'bf'],
   P04: ['Resistencia inferior', 'b'],
   P05: ['Inferior, central y convección', 'brf'],
   P06: ['Grill máximo', 'tT'],
   P07: ['Convección + grill máximo', 'tTf'],
   P08: ['Grill mediano', 't'],
-  P09: ['Convección + grill máximo + spiedo', 'tTf'],
-  P10: ['Grill máximo + spiedo', 'tT'],
-  P11: ['Convección + grill mediano + spiedo', 'trf'],
+  P09: ['Convección + grill máximo + spiedo', 'tTfs'],
+  P10: ['Grill máximo + spiedo', 'tTs'],
+  P11: ['Convección + grill mediano + spiedo', 'trfs'],
   P12: ['Convección + grill mediano', 'trf'],
   P13: ['Resistencia central + convección', 'rf'],
-  P14: ['Descongelar', 'f'],
+  P14: ['Descongelar', 'fd'],
 };
-const EL = { t: '.el-top', T: '.el-top2', b: '.el-bot', r: '.el-ring', f: '.fan' };
+const EL = { t: '.el-top', T: '.el-top2', b: '.el-bot', r: '.el-ring', f: '.fan', s: '.turn', d: '.frost' };
 const LEVELS = { A: 38, B: 52, C: 66, D: 80 }; // y of the load in the oven drawing
 const ACC = {
   'bandeja lisa': ['tray', 'Bandeja lisa'],
