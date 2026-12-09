@@ -155,3 +155,27 @@ test("suggest: repeated dish answers from history without calling Claude; fresh:
   assert.equal(fresh.cached, undefined);
   assert.equal(fresh.id, 3);
 });
+
+test("suggest: refusal, unparseable text, and out-of-range plans -> 502, nothing saved; empty note clears; cached hit prefers favorite", async () => {
+  const bad = [
+    { stop_reason: "refusal", content: [] },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "not json" }] },
+    ok(plan({ temp_c: 300 })),
+    ok(plan({ program: "P99" })),
+    ok(plan({ accessory: "spiedo" })), // P01 has no spiedo
+  ];
+  for (const reply of bad) {
+    const env = fakeEnv();
+    const res = await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo" } }), env, fakeClient(reply).make);
+    assert.equal(res.status, 502, JSON.stringify(reply).slice(0, 80));
+    assert.equal(env.db.prepare("SELECT count(*) AS n FROM history").get().n, 0);
+  }
+
+  const env = fakeEnv();
+  const ai = fakeClient(ok(plan()));
+  for (let i = 0; i < 2; i++) await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo", fresh: true } }), env, ai.make);
+  await handle(req("/api/history/1", { method: "POST", body: { favorite: true, note: "x" } }), env);
+  assert.equal((await (await handle(req("/api/history/1", { method: "POST", body: { note: "" } }), env)).json()).note, "");
+  const hit = await (await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo" } }), env, ai.make)).json();
+  assert.equal(hit.id, 1); // older but favorite beats newer id 2
+});
