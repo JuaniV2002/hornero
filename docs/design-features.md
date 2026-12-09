@@ -1,6 +1,8 @@
-# Hornero: design spec for timer, Recetario, daily idea, "Ideas para ahora" and the plan's "Receta" tab
+# Hornero: design spec for timer, Recetas, daily idea, "Ideas para ahora" and the plan's "Receta" tab
 
 Scope: four features, plus the two tabs of the plan screen (section 11), on top of `public/index.html`. Sections 1 to 10 were written against commit e8063a6; section 11 and the mockup's base CSS are against 9866de8. Light mode only. Targets are iPhone 13 mini (375x812) and iPhone 13 (390x844). Nothing here adds a dependency, a font or a remote asset.
+
+Merged into Recetas: the "Favoritos" filter of the Cuaderno and the separate "Recetario" tab of earlier versions of this spec are now one thing, the "Recetas" segment of the Cuaderno (section 5).
 
 A static mockup of the tight screens is in `docs/mockup-features.html` (open it for the index of states; `?s=<state>` shows one, `&safe=1` adds the home-indicator inset at the bottom). Its base CSS and step-card code are copied from `index.html`; its new CSS is the block in section 10 of this file. The plan-screen states (`plan-*`) belong to section 11.
 
@@ -21,29 +23,21 @@ Everything else reuses existing classes: `.title`, `.sub`, `.btn`, `.btn-main`, 
 | View id | What | Tab lit | Back button label |
 |---|---|---|---|
 | `v-cook` | Running timer | the one lit before | Volver |
-| `v-recipes` | Recetario list | Recetario | none |
-| `v-rnew` | Add a recipe (paste or photo) | Recetario | Recetario |
-| `v-redit` | Review or edit a recipe | Recetario | Recetario |
-| `v-recipe` | One recipe | Recetario | Recetario |
+| `v-book` | Cuaderno (exists today), now "Recetas" and "Historial" (5.1) | Cuaderno | none |
+| `v-rnew` | Add a recipe (paste or photo) | Cuaderno | Cuaderno |
+| `v-redit` | Review a new recipe, or edit one of their own | Cuaderno | Cuaderno (Volver when editing) |
 | `v-today` | Idea of the day | Cocinar | Cocinar |
 | `dialog#avisos` | Notifications sheet | unchanged | none (closes with its button, Esc or backdrop tap) |
 
-`v-plan` is not a new view, but it gains two tabs, "En el horno" and "Receta" (section 11). The recipe page (`article.pad.ruled.page`) is one component shared by `v-recipe`, `v-today` and that tab.
+`v-plan` is not a new view, but it gains two tabs, "En el horno" and "Receta" (section 11). There is no screen for a recipe alone: a saved dish opens `v-plan`. The recipe page (`article.pad.ruled.page`, 11.3) is one component shared by `v-today` and that tab.
 
-`show()` gains these ids. The back button is shown on every view in this table that has a label.
+`show()` gains the new ids. The back button is shown on every view in this table that has a label.
 
 ### Header and tab bar changes
 
 - Header right side gets a bell button (`.bell`, 44x44, `aria-label="Avisos"`) that opens the Avisos sheet. It carries an amber dot (`.bell.off`) while notifications are not active on this phone. Hidden on the gate.
 - While a cooking exists, the header also holds the live strip (`button.live`) under the stitched line, on every view except `v-cook`. Tapping it opens `v-cook`.
-- Tab bar: third tab `data-go="recipes"`, label `Recetario`, order Cocinar, Cuaderno, Recetario. No CSS change: `.tab` already flexes. Icon (same stroke style as the other two):
-
-```html
-<button class="tab" type="button" data-go="recipes">
-  <svg viewBox="0 0 26 22" aria-hidden="true"><path d="M13 5C10.5 3.2 7 3 3 3.5v14c4-.5 7.5-.3 10 1.5 2.5-1.8 6-2 10-1.5v-14C19 3 15.5 3.2 13 5zM13 5v14"/></svg>
-  Recetario
-</button>
-```
+- Tab bar: unchanged. Two tabs, Cocinar and Cuaderno. Recipes live in the Cuaderno (section 5).
 
 ```html
 <!-- inside .bar-in, after .brand -->
@@ -60,8 +54,8 @@ One brown `.btn-main` at most per screen or state. Everything else is cream `.bt
 
 | Screen or state | Primary (`.btn-main`) | Secondary |
 |---|---|---|
-| Plan, "En el horno" | Empezar cocción | Guardar en favoritos, nota (as today) |
-| Plan, "Receta" | none (reading is the action) | `.btn` Guardar en Recetario or Ver en Recetario; on error `.btn` Reintentar |
+| Plan, "En el horno" | Empezar cocción | Guardar en recetas, nota (as today) |
+| Plan, "Receta" | none (reading is the action) | `.btn` Editar receta on a recipe of their own; on error `.btn` Reintentar |
 | Plan, another cooking running | none | `.btn` Ver la cocción en marcha |
 | Timer: preheating | none (waiting is the action) | `.btn` Ya está en el horno, `.btn` Pausar |
 | Timer: waiting for food | Ya está en el horno | `.quiet` Cancelar cocción |
@@ -75,12 +69,12 @@ One brown `.btn-main` at most per screen or state. Everything else is cream `.bt
 | Avisos sheet: active | Listo | switches, hour, `.btn` Mandar un aviso de prueba |
 | Avisos sheet: blocked or unsupported | Listo | none |
 | Cocinar home | Ver cómo hornearlo (unchanged) | recipe chip, "Ideas para ahora" rows |
-| Recetario, empty | Agregar receta | none |
-| Recetario, with recipes | none (rows are the action) | `.btn` Agregar |
+| Cuaderno, "Recetas", empty | Agregar receta | none |
+| Cuaderno, "Recetas", with recipes | none (rows are the action) | the "Agregar receta" line that opens the list |
+| Cuaderno, "Historial" | none (rows are the action) | when empty, `.btn` Consultar un plato (as today) |
 | Add recipe | Leer receta | `.btn` Usar una foto, `.quiet` Escribirla a mano |
-| Review recipe | Guardar receta | `.quiet` Descartar |
-| Recipe | Cocinar esta | `.btn` Editar, `.quiet` Borrar del recetario |
-| Idea of the day | Guardar en Recetario | `.btn` Empezar cocción |
+| Review recipe | Guardar receta (Guardar cambios when editing) | `.quiet` Descartar (Cancelar when editing) |
+| Idea of the day | Guardar en recetas | `.btn` Empezar cocción |
 
 ## 3. Feature 1: cooking timer
 
@@ -263,7 +257,7 @@ The steps are numbered because they are a sequence. Step 1 shows the glyph and d
 <button class="quiet">Desactivar avisos en este teléfono</button>
 ```
 
-- Changes save on change, optimistic, like the favorite star: on failure the control goes back and a toast shows the error.
+- Changes save on change, optimistic, like the save button of the plan screen: on failure the control goes back and a toast shows the error.
 - With "Idea del día" off, the Hora row is disabled (`disabled` on the select, row at 60% opacity).
 - "Mandar un aviso de prueba": toast `Aviso enviado. Tiene que llegar en unos segundos.`
 - "Desactivar avisos en este teléfono": `confirm('¿Desactivar los avisos en este teléfono?')`, then the panel goes back to Ask.
@@ -285,28 +279,53 @@ The steps are numbered because they are a sequence. Step 1 shows the glyph and d
 <button class="btn btn-main btn-wide">Listo</button>
 ```
 
-## 5. Feature 2: Recetario
+## 5. Feature 2: Recetas, inside the Cuaderno
 
-### 5.1 List `v-recipes`
+The Cuaderno keeps two lists. "Recetas" is what the couple decided to keep. "Historial" is everything they asked, and it fills by itself. A recipe is not a separate object: it is a Cuaderno row with the saved flag on (section 8). Every row opens the plan screen with its two tabs (section 11), so anything in "Recetas" can be read and cooked from the same place.
+
+A dish gets into "Recetas" in two ways:
+
+- A dish they asked for: "Guardar en recetas" on its plan screen (11.6). It keeps the recipe the assistant wrote.
+- A recipe of their own: "Agregar receta" here, pasted, photographed or typed (5.2, 5.3). When it is saved the assistant makes the oven plan for it, so it can be cooked right away. Their text stays as they wrote it.
+
+Mockup states: `book`, `book-empty`, `book-history`, `rnew`, `rnew-wait`, `redit`, `redit-wait`; the chip is in `home`. The edit mode of `v-redit` (5.3) has no state of its own: it is the same form with other words.
+
+### 5.1 Cuaderno `v-book`
 
 ```html
-<section id="v-recipes" hidden>
-  <div class="rec-head">
-    <h1 class="title" tabindex="-1">Recetario</h1>
-    <button class="btn" type="button" id="rec-add">Agregar</button>
+<section id="v-book" hidden>
+  <div class="book-head">
+    <h1 class="title" tabindex="-1">Cuaderno</h1>
+    <div class="seg" role="radiogroup" aria-label="Qué mostrar">
+      <input class="sr" type="radio" name="f" id="f-fav" value="fav" checked><label for="f-fav">Recetas</label>
+      <input class="sr" type="radio" name="f" id="f-all" value=""><label for="f-all">Historial</label>
+    </div>
   </div>
-  <div class="pad book" id="recipes"><!-- ul > li > button.row --></div>
+  <div class="pad book" id="book"><!-- ul > li > button.row, painted by renderBook() --></div>
 </section>
 ```
 
-Rows reuse `.row` as in the Cuaderno, with the margin column left empty: `<b>` is the title, `.info` reads `8 ingredientes, 5 pasos` and, when set, `rinde 12 empanadas`. Newest first. The list is painted from a localStorage copy first, like the Cuaderno.
+```html
+<!-- first line of the "Recetas" list -->
+<li><button class="row add" type="button" id="rec-add"><span class="plus" aria-hidden="true">+</span><span class="mid"><b>Agregar receta</b></span></button></li>
+```
+
+- It is today's view and today's `renderBook()`. The two radios keep their ids; they swap places, change their labels, and "Recetas" is the one checked when the app opens. It is what they come back for.
+- "Recetas" filters by the saved flag. "Historial" shows every row, the ones in "Recetas" too.
+- Rows are today's `.row`: dish, program pills, date and quantity, and the note in handwriting. Newest first, painted from the localStorage copy first.
+- The gold star in the margin column marks saved rows on "Historial" only (screen-reader text `En recetas: `). On "Recetas" every row is saved, so the column stays clear and the only thing written in it is the "+".
+- "Agregar receta" is the first line of the "Recetas" list, written like a line of the notebook: a "+" in the margin column, the words in the softer ink (`--ink-2`), no chevron, 52px tall. It opens `v-rnew`. It is not painted on "Historial", nor while the list is empty, loading or in error (the empty state has its own button).
+- A row opens the plan screen on "En el horno", with the back button `Cuaderno`, as today. Coming back, the Cuaderno shows the segment it was on.
 
 | State | What the user sees |
 |---|---|
-| Empty | `.blank`: `Todavía no hay recetas. Pegá una o sacale una foto a la del libro.` with a `.btn.btn-main` `Agregar receta`. The header `Agregar` button is hidden. |
-| Loading (nothing cached) | `.blank`: `Abriendo el recetario…` |
-| Error (nothing cached) | `.blank` with the message and `.btn` `Reintentar` |
-| Error (list cached) | cached list stays, toast with the message |
+| Recetas, empty (first use) | `.blank`: `Todavía no hay recetas. Abrí un plato y tocá "Guardar en recetas", o agregá una tuya.` with a `.btn.btn-main` `Agregar receta` |
+| Recetas, with recipes | The "Agregar receta" line, then the saved rows |
+| Historial, empty | As today: `El cuaderno está vacío. Cada plato que consulten queda anotado acá.` with a `.btn` `Consultar un plato` |
+| Historial, with rows | Every row; the saved ones carry the star |
+| Loading (nothing cached) | As today: `.blank` `Abriendo el cuaderno…` |
+| Error (nothing cached) | As today: `.blank` with the message and `.btn` `Reintentar` |
+| Error (list cached) | As today: the cached list stays, toast with the message |
 
 ### 5.2 Add `v-rnew`
 
@@ -363,40 +382,46 @@ Rows reuse `.row` as in the Cuaderno, with the margin column left empty: `<b>` i
     <p class="err" id="redit-err" role="alert" hidden></p>
   </form>
   <button class="quiet" type="button" id="redit-drop">Descartar</button>
+  <div class="ficha wait" id="redit-wait" role="status" hidden><!-- h2 + .rot --></div>
 </section>
 ```
 
 Two plain textareas, one item per line. No per-item editor: pasting, fixing and reordering are all just typing.
 
-- The same view edits a saved recipe: title `Editar receta`, button `Guardar cambios`, quiet `Cancelar`.
 - Empty title: `.err` `Ponele un título.` and focus the field. No ingredients and no steps: `.err` `Falta al menos un ingrediente o un paso.`
-- Saving: button disabled, `Guardando…`. Saved: opens the recipe with the toast `Receta guardada`. Failed: `.err` with the message; nothing typed is lost.
 - "Descartar" asks `confirm('¿Descartar esta receta?')` only when something was read or typed.
 
-### 5.4 Recipe `v-recipe`
+Saving a new recipe is one request that also asks the assistant for the oven plan (section 8), so it is a waiting state and not a disabled button.
 
-```html
-<section id="v-recipe" hidden>
-  <h1 class="title" tabindex="-1">Empanadas de atún</h1>
-  <p class="sub">Rinde 12 empanadas</p>
-  <button class="btn btn-main btn-wide" id="rec-cook">Cocinar esta</button>
-  <article class="pad ruled page">
-    <h2>Ingredientes</h2>
-    <ul><li>12 tapas para horno</li><!-- … --></ul>
-    <h2>Pasos</h2>
-    <ol><li>Rehogá la cebolla y el morrón picados hasta que estén tiernos.</li><!-- … --></ol>
-  </article>
-  <button class="btn btn-wide" type="button" id="rec-edit">Editar</button>
-  <button class="quiet" type="button" id="rec-del">Borrar del recetario</button>
-</section>
-```
+| State | What the user sees |
+|---|---|
+| Saving | Form and "Descartar" hidden. `.ficha.wait` with `<h2>Guardando la receta</h2>` and the four `.rot` lines: `Anotando la receta…`, `Viendo cómo va al horno…`, `Eligiendo el programa…`, `Ya casi…`. Screen-reader text: `Guardando la receta y armando el plan del horno. Tarda unos segundos.` |
+| Saved | The new row's plan screen, on "En el horno", back button `Cuaderno`, toast `Receta guardada`. The dish is in "Recetas" and in "Historial", and "Empezar cocción" is right there |
+| Failed | The form comes back with everything that was typed. `.err`: `No pude guardar la receta. Probá de nuevo.`, or the existing network and timeout messages. Nothing is saved half-way: the row exists only once it has its plan |
+| Recipe that needs no oven | Saved like any other. Its plan has no steps, and "En el horno" shows the existing "Para esto no hace falta horno" card |
 
-The recipe is one ruled page of the pad. Text sits on the 32px rules; step numbers are written in the margin column, left of the red line, like a notebook. The same page is used on `v-today` (6.2) and on the plan's "Receta" tab (11.3).
+The same view edits a recipe of their own. It is reached from "Editar receta" on the plan's "Receta" tab (11.2).
 
-- "Cocinar esta" goes to Cocinar with the existing waiting card (dish = recipe title, quantity = "Rinde") and then to the plan, exactly like asking by hand but sending the recipe. The plan lands in the Cuaderno as usual.
-- A plan made from a recipe shows `Con tu receta` as a small italic line in `#plan-meta` (same as `De tu cuaderno`). Its "Receta" tab shows this recipe with the marker `De tu recetario` and a `Ver en Recetario` button (section 11.2); that replaces the `Ver receta` link an earlier version of this spec put at the bottom.
-- "Borrar del recetario": `confirm('¿Borrar Empanadas de atún del recetario?')`, then back to the list with the toast `Borrada del recetario`. Plans already in the Cuaderno stay.
-- Recipe no longer exists (deleted on the other phone): back to the list with the toast `Esa receta ya no está en el recetario`.
+- Title `Editar receta`, button `Guardar cambios`, quiet `Cancelar`, back button `Volver`.
+- Saving an edit is a plain write, with no model call: the button is disabled and reads `Guardando…`, then the plan screen comes back on "Receta" with the toast `Receta guardada`. On failure, `.err` with the message; nothing typed is lost.
+- The oven plan is not asked again. When the change calls for a new plan, "Pedir otra sugerencia" does it (11.5).
+- Only their own recipes can be edited. A recipe the assistant wrote has no "Editar receta".
+
+### 5.4 A saved dish
+
+There is no recipe screen. A row of "Recetas" opens the plan screen of section 11. What a recipe screen would do lives there:
+
+| They want to | Where |
+|---|---|
+| Read the recipe | "Receta" tab (11.3) |
+| Cook it | "Empezar cocción" on "En el horno" (3.1). No model call: the plan is already on the row |
+| Edit it (their own only) | "Editar receta" under the page on "Receta" (5.3) |
+| Take it out of "Recetas" | A dish they asked for: tap `En recetas` again (11.6). A recipe of their own: delete it |
+| Delete it | "Borrar del cuaderno" in the shared footer, as today |
+
+- A recipe of their own is marked twice: `Con tu receta` as a small italic line in `#plan-meta` on "En el horno" (same as `De tu cuaderno`), and `Tu receta` on "Receta" (11.2).
+- "Borrar del cuaderno" asks `confirm('¿Borrar Empanadas de atún del cuaderno?')` as today. When the row is in "Recetas" the question adds a second sentence: `También se va de tus recetas.` Toast `Borrado del cuaderno`, as today.
+- A row that the other phone deleted behaves as any Cuaderno row does today.
 
 ### 5.5 Chip on Cocinar
 
@@ -404,16 +429,43 @@ Right after `#dish`, inside the ask form:
 
 ```html
 <p class="using" id="using" hidden>
-  <span class="chip"><span>Usando tu receta: <b>Empanadas de atún</b></span>
-    <button type="button" aria-label="No usar la receta">×</button></span>
+  <button class="chip" type="button"><span>En tus recetas: <b>Empanadas de atún</b></span><span class="go" aria-hidden="true">›</span></button>
 </p>
 ```
 
-- Appears on `input` when the typed dish (4 characters or more, compared with the same normalization as the server key) equals a recipe title, is contained in one, or contains one. Several matches: exact first, then the shortest title.
-- × hides it and the plan is asked without the recipe. It stays hidden until the dish text changes.
-- While it shows, "Rinde" of the recipe is the placeholder of the Cantidad field.
-- It takes one 48px row and pulls up into the field's 16px margin, so the form stays on the 32px rule grid. Long titles are cut with an ellipsis; the × keeps a 44x44 tap area.
-- No recipes saved, or recipes not loaded yet: no chip, nothing else changes.
+- Appears on `input` when the typed dish (4 characters or more, compared with the same normalization as the server key) equals the name of a dish in "Recetas", is contained in one, or contains one. Several matches: exact first, then their own recipes, then the shortest name.
+- Tapping it opens that dish's plan screen (back button `Cocinar`). No model call: it is a shortcut to something they already have.
+- Ignoring it and tapping "Ver cómo hornearlo" asks as always. The ask never carries a recipe.
+- It reads from the phone's copy of the Cuaderno. No saved dishes, or the Cuaderno not loaded yet: no chip, nothing else changes.
+- It takes one 48px row and pulls up into the field's 16px margin, so the form stays on the 32px rule grid. Long names are cut with an ellipsis. The chip is 30px tall and its `::after` stretches the tap area to 44px.
+
+### 5.6 Copy, and the words that change in the app
+
+| Where | Text |
+|---|---|
+| Cuaderno segments | `Recetas`, `Historial`; the group label for screen readers stays `Qué mostrar` |
+| First line of "Recetas" | `Agregar receta`, with a "+" in the margin |
+| "Recetas", empty | `Todavía no hay recetas. Abrí un plato y tocá "Guardar en recetas", o agregá una tuya.` and the button `Agregar receta` |
+| Star on "Historial" rows, screen readers | `En recetas: ` |
+| Saving a new recipe | `Guardando la receta`; lines `Anotando la receta…`, `Viendo cómo va al horno…`, `Eligiendo el programa…`, `Ya casi…` |
+| Recipe saved, new or edited | toast `Receta guardada` |
+| Recipe not saved | `No pude guardar la receta. Probá de nuevo.` |
+| Editing | `Editar receta`, `Guardar cambios`, `Guardando…`, `Cancelar` |
+| Delete, when the row is in "Recetas" | `¿Borrar Empanadas de atún del cuaderno? También se va de tus recetas.` |
+| Chip on Cocinar | `En tus recetas: Empanadas de atún` |
+| Plan screen | 11.7 |
+
+Words already in `public/index.html` that change. Ids, values and the API stay as they are.
+
+| Line | Becomes |
+|---|---|
+| 317 to 319, the two segments | `Recetas` first and checked (`#f-fav`), then `Historial` (`#f-all`) |
+| 307 and 594, `#fav-txt` | `Guardar en recetas` and, pressed, `En recetas` |
+| 626, the two toasts | `Guardado en recetas`, `Sacado de recetas` |
+| 758, the filtered list when empty | The "Recetas, empty" text and button above |
+| 766 to 768, star and its screen-reader text | Only when "Historial" is showing; `En recetas: ` |
+| 639, delete question | Second sentence when the row is saved |
+| 366 to 374, API comment | `recipe`, `recipe_src` and the routes of section 8 |
 
 ## 6. Feature 3: idea of the day
 
@@ -423,14 +475,16 @@ Push at the chosen hour (default 9:00) to every phone with "Idea del día" on: t
 
 A dismissed push must not lose the idea, so it is also the last row of the "Ideas para ahora" card on Cocinar (section 7) whenever today has one. That row does not depend on notifications being active.
 
+The idea is either a dish they already have in "Recetas" or a new one (section 8). When it is a saved dish, the push and the "Hoy" row open that dish's plan screen (back button `Cocinar`) and `v-today` is not used. If that row is deleted or taken out of "Recetas" during the day, they open `v-today` again: the idea keeps its own plan and recipe.
+
 ### 6.2 Screen `v-today`
 
 ```html
 <section id="v-today" hidden>
   <h1 class="title" tabindex="-1">Empanadas de atún</h1>
   <p class="sub">La idea de hoy. Rinde 12 empanadas.</p>
-  <button class="btn btn-main btn-wide" id="today-save">Guardar en Recetario</button>
-  <article class="pad ruled page"><!-- Ingredientes + Pasos, same as v-recipe --></article>
+  <button class="btn btn-main btn-wide" id="today-save">Guardar en recetas</button>
+  <article class="pad ruled page"><!-- Ingredientes + Pasos, the page of 11.3 --></article>
   <h2 class="sec">En el horno</h2>
   <div id="today-steps"><!-- stepCard() per step --></div>
   <aside class="pad tip"><h3>Consejo</h3><p></p></aside>
@@ -438,9 +492,9 @@ A dismissed push must not lose the idea, so it is also the last row of the "Idea
 </section>
 ```
 
-- "Guardar en Recetario": disabled with `Guardando…`, then it becomes a cream `.btn.btn-wide` with `aria-pressed="true"` (the existing gold state) reading `Guardada en Recetario`, plus the toast `Guardada en Recetario`. Tapping it again opens the saved recipe.
+- "Guardar en recetas": disabled with `Guardando…`. Then the idea is a Cuaderno row with the saved flag, its plan and its recipe, and the app opens that row's plan screen on "En el horno" (back button `Cocinar`) with the toast `Guardado en recetas`. From then on the "Hoy" row and the push open that screen. On failure, a toast with the error and the button comes back.
 - "Empezar cocción" follows the plan-screen rules in 3.1.
-- The page is the shared recipe component (11.3). Here the oven cards follow on the same screen, so the page carries no oven slips. The idea's plan has no id, so it gets no tabs; once the recipe is saved, "Cocinar esta" (5.4) gives a plan whose "Receta" tab shows it.
+- The page is the shared recipe component (11.3). Here the oven cards follow on the same screen, so the page carries no oven slips. Until it is saved the idea has no Cuaderno row, so it has no tabs, no note and no re-ask; saving gives it all three.
 
 | State | What the user sees |
 |---|---|
@@ -460,7 +514,7 @@ A short list under the "¿Qué cocinamos hoy?" card: three or four dishes that m
 <section class="ficha ideas" id="ideas" aria-labelledby="ideas-h" hidden>
   <h2 id="ideas-h">Ideas para ahora</h2>
   <button class="idea" type="button"><span>Budín de limón</span>
-    <svg viewBox="0 0 26 22" role="img" aria-label="De tu Recetario"><path d="M13 5C10.5 3.2 7 3 3 3.5v14c4-.5 7.5-.3 10 1.5 2.5-1.8 6-2 10-1.5v-14C19 3 15.5 3.2 13 5zM13 5v14"/></svg>
+    <svg role="img" aria-label="De tus recetas"><use href="#i-star"/></svg>
     <span class="go" aria-hidden="true">›</span></button>
   <button class="idea" type="button"><span>Scones de queso</span><span class="go" aria-hidden="true">›</span></button>
   <button class="idea" type="button"><span>Tostados de jamón y queso</span><span class="go" aria-hidden="true">›</span></button>
@@ -470,10 +524,10 @@ A short list under the "¿Qué cocinamos hoy?" card: three or four dishes that m
 ```
 
 - Rows are 44px, one line each, cut with an ellipsis. The "Hoy" row is a row like the others; the word `Hoy:` is what sets it apart. The server keeps dish names to 32 characters so that rarely happens.
-- A dish that comes from the Recetario carries the Recetario tab's open-book glyph (18px, no text). It is the only marker.
+- A dish that comes from "Recetas" carries the gold star the Cuaderno uses for saved rows (`#i-star`, 18px, no text). It is the only marker.
 - Tapping a new idea fills `#dish` and submits the form: the same path as typing it and tapping "Ver cómo hornearlo" (and the same code path as today's `data-ex` demo buttons).
-- Tapping a Recetario idea opens that recipe (`v-recipe`, back button `Cocinar`). "Cocinar esta" is one tap away there.
-- Tapping the "Hoy" row opens `v-today`.
+- Tapping a "Recetas" idea opens that dish's plan screen (back button `Cocinar`), with no model call. "Empezar cocción" is right there.
+- Tapping the "Hoy" row opens `v-today`, or the dish's plan screen when the idea is one of their saved dishes (6.1).
 
 Which ideas show: the phone picks the slot from its own clock; nothing is asked from the model when the app opens.
 
@@ -492,7 +546,7 @@ The slot is read when Cocinar is shown, not on a ticking timer. A day of ideas r
 | Empty (job has not run, or the slot has no ideas) | Card hidden. If there is a day's idea but no slot ideas, the card shows with the heading and the "Hoy" row only. |
 | Offline or error | Today's cached ideas if there are any; otherwise hidden. No message, no toast. |
 | While the waiting card is up | Card hidden, like the form. |
-| A Recetario idea whose recipe was deleted | The row is left out. |
+| A "Recetas" idea whose row was deleted or taken out of "Recetas" | The row is left out. |
 
 Fit, measured in the mockup at 375 x 762 (`?s=home-plain&safe=1`): the form card ends at y = 373, the ideas card runs from 389 to 657 and the tab bar starts at 667. So on a normal day the heading, four ideas and the "Hoy" row all show without scrolling on the mini, with more room on the iPhone 13. With a cooking running and a recipe chip (`?s=home`), three ideas show and the rest is one short scroll. The main card is never pushed.
 
@@ -502,12 +556,17 @@ Names are suggestions; the shapes are what the screens need.
 
 - Plan step gains `reminders: [{ at_min: integer, text: string }]`, 0 to 3 items, `1 <= at_min <= minutes - 1`, ascending, `text` up to 40 characters, an order in voseo that fits the dish's gender (`Dalo vuelta`, `Dala vuelta`, `Rotá la bandeja`). It must go into `RESPONSE_SCHEMA` (which has `additionalProperties: false`) and `validatePlan`. The prompt should say that flips go in `reminders` and not also in `note`, or the card shows them twice. Old rows have no `reminders`: treat as empty.
 - Cooking (one per house, or none): dish name, plan snapshot, plan id or null, state (`preheat`, `wait_food`, `run`, `wait_change`, `paused`, `done`), current step index, the server time when the current phase ends, seconds left when paused, and the server's "now" in every answer so the phone can correct its clock.
-- Recipe: id, title, yield text, ingredients (array of lines), steps (array of lines), created date.
-- `POST /api/suggest` accepts a recipe id. A plan asked with a recipe is not the same cache entry as the same dish without one. The history row keeps the recipe id for the "Con tu receta" row; the same id is what makes the plan's "Receta" tab show that recipe (11.2).
-- Idea of the day: date, title, yield, ingredients, steps, plan (same shape as today), saved recipe id or null.
-- Ideas for now: one object per day from the same daily job as the push, `{ day, slots: { manana, mediodia, tarde, noche } }`, each slot 3 or 4 items `{ dish, recipe_id or null }`, `dish` up to 32 characters. One model call per day fills all four slots and the day's idea, mixing saved recipes and new dishes and skipping what was suggested or cooked in the last days. All hours in this spec are Argentina time (UTC-3, no daylight saving): the job runs before 6:00 in Argentina, which is before 9:00 UTC in the Worker cron, and `day` is the Argentine date of the 6:00 that opens it. The push goes out later, at the chosen hour. The phone picks the slot with its own clock. Cached in localStorage next to the history.
+- A recipe is a Cuaderno row, not a table of its own. `history` gains two nullable columns: `recipe` (JSON, shapes in 11.8) and `recipe_src` (`'sonnet'` or `'mine'`; NULL while the row has no recipe yet). The existing `favorite` column is the saved flag: 1 means "in Recetas". It keeps its name in the database, the API and the code; only the words on screen change (5.6).
+- Rows saved before this change have the flag and no recipe. They show in "Recetas" at once, and their recipe is made the first time their "Receta" tab is opened (11.4), as `'sonnet'`.
+- Adding a recipe of their own: `POST /api/history` with `{ dish, servings, ingredients: [line], steps: [line] }`. The server asks the model for the oven plan of that recipe and only then inserts the row, with `favorite = 1`, `recipe_src = 'mine'`, `quantity` = `servings` and the two keys as for any row. It answers the row as `GET /api/history` gives it. If the model call fails nothing is stored. The phone uses the same 60 s abort as for `/api/suggest`. A row is always inserted, even when the same dish and quantity were asked before: their recipe is a different thing from the assistant's.
+- Reading a pasted text or a photo into those fields is a separate call that stores nothing: `POST /api/recipe/read`, which answers `{ dish, servings, ingredients, steps }` or an error that tells "could not read" from "not a recipe" (5.2).
+- Editing a recipe of their own: `POST /api/history/:id` also takes `{ dish, servings, ingredients, steps }` when the row is `'mine'` (400 otherwise). It rewrites `dish`, `quantity`, the keys and `recipe`; `plan` is left alone.
+- `POST /api/suggest` is unchanged for a new dish. An ask never carries a recipe, so there is no second cache entry per recipe. Its lookup of an existing row (today `ORDER BY favorite DESC, id DESC`, `src/index.js:48`) should put a `'mine'` row first among the saved ones, so asking by hand for the same dish and quantity gives back their own recipe. A re-ask (`fresh: true`) also sends the row `id`, and the server replaces that row and not the winner of the lookup: now two rows can share a dish and quantity (theirs and the assistant's), and today the row is found by those keys alone. On a `'mine'` row the model gets the recipe text along with the dish, and only `plan` is replaced (11.5).
+- `GET /api/history` keeps returning every saved row besides the newest 100, as today (`src/index.js:103-105`). A recipe of their own is always saved (11.6), so its text cannot fall out of that window.
+- Idea of the day: date, title, yield, plan (same shape as today), recipe (the 11.8 shape) and `row_id`: the Cuaderno row when the idea was picked from "Recetas", or once it has been saved; otherwise null. Saving it (`POST /api/today/save`) inserts a row with the idea's plan and recipe, `favorite = 1` and `recipe_src = 'sonnet'`, writes the row id on the idea and answers the row.
+- Ideas for now: one object per day from the same daily job as the push, `{ day, slots: { manana, mediodia, tarde, noche } }`, each slot 3 or 4 items `{ dish, id or null }`, where `id` is the Cuaderno row of a saved dish and `dish` is up to 32 characters. One model call per day fills all four slots and the day's idea, mixing dishes from "Recetas" and new ones and skipping what was suggested or cooked in the last days. All hours in this spec are Argentina time (UTC-3, no daylight saving): the job runs before 6:00 in Argentina, which is before 9:00 UTC in the Worker cron, and `day` is the Argentine date of the 6:00 that opens it. The push goes out later, at the chosen hour. The phone picks the slot with its own clock. Cached in localStorage next to the history.
 - Per phone: push subscription, daily switch. Per house: daily hour.
-- Recipe of a plan: a nullable JSON column on the history row and `POST /api/history/:id/recipe`. Shape and rules are in 11.8.
+- Recipe written by the assistant for a plan: `POST /api/history/:id/recipe`. Shape and rules are in 11.8.
 - Launch routing: `?v=cook` and `?v=today`, read once after the gate. No personal data goes in the URL.
 
 ## 9. Notes for the builder
@@ -519,11 +578,11 @@ Names are suggestions; the shapes are what the screens need.
 - Standalone test: `navigator.standalone === true || matchMedia('(display-mode: standalone)').matches`.
 - Photos: downscale on a canvas before upload (long side about 1600px, JPEG) so the request stays small.
 - Everything from the API reaches the DOM through `textContent`, as now. Tick positions are set with `el.style.left`.
-- `?demo` needs canned answers for the cooking (a short one, so the states can be walked through), two recipes, an idea of the day, the four slots of ideas, and a generated recipe for the canned plan (delayed a moment, so the Loading state of the "Receta" tab can be seen).
+- `?demo` needs canned answers for the cooking (a short one, so the states can be walked through), two saved dishes among the demo rows with one of them a recipe of their own (`recipe_src: 'mine'`), a canned answer for adding a recipe, an idea of the day, the four slots of ideas, and a generated recipe for the canned plan (delayed a moment, so the Loading state of the "Receta" tab can be seen).
 - Reduced motion: the sheet's slide-up is covered by the existing `*{animation:none!important}` rule. Nothing else animates.
 - Screen readers: `.what` and `.next` are polite live regions, so each event is announced once; the ticking clock is `role="timer"` and is not announced on every second.
 
-Left out on purpose: extra minutes at the end ("5 minutos más"), more than one cooking at a time, search in the Recetario, "otra idea" on the daily screen, recipe photos in the list.
+Left out on purpose: extra minutes at the end ("5 minutos más"), more than one cooking at a time, search in the Cuaderno, "otra idea" on the daily screen, recipe photos in the list, scaling a recipe of their own to another quantity.
 
 ## 10. New CSS
 
@@ -599,9 +658,9 @@ Add after the existing rules, before `#toast`. Uses only existing variables. `.g
 .sw:checked{border-color:#4F2A11;background:#8C4E28}
 .sw:checked::after{transform:translateX(30px)}
 
-/* Recetario */
-.rec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
-.rec-head .btn{min-height:44px;padding:0 14px;font-size:15px}
+/* Cuaderno: the "Agregar receta" line. Add and edit forms */
+.row.add{min-height:52px;color:var(--ink-2)}
+.row .plus{justify-self:center;font:700 27px/1 var(--f-display)}
 .err+.form{margin-top:12px}
 .form .field{margin:6px 0 14px}
 .form textarea.field{resize:vertical}
@@ -609,7 +668,7 @@ Add after the existing rules, before `#toast`. Uses only existing variables. `.g
 #v-rnew .sub,#v-redit .sub{margin:6px 0 16px}
 .or{margin:12px 0;text-align:center;color:var(--ink-2)}
 .file:focus-within{outline:3px solid var(--blue);outline-offset:2px}
-#v-recipe .sub,#v-today .sub{margin:6px 0 16px}
+#v-today .sub{margin:6px 0 16px}
 .page{--mx:38px;--lh:32px;--ry:13px;margin:16px 0;padding:16px 14px 32px calc(var(--mx) + 16px);line-height:32px}
 .page h2{font:700 20px/32px var(--f-display)}
 .page ul+h2{margin-top:32px}
@@ -620,16 +679,17 @@ Add after the existing rules, before `#toast`. Uses only existing variables. `.g
 
 /* Cocinar: recipe chip and "Ideas para ahora" */
 .using{display:flex;align-items:center;min-height:48px;margin-top:-16px}
-.chip{display:inline-flex;align-items:center;max-width:100%;height:30px;padding-left:11px;border:1px solid #CDBE93;border-radius:15px;background:#FFFBEA;font-size:15px;box-shadow:inset 0 1px 0 #fff}
-.chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip button{flex:none;width:44px;height:44px;margin:-8px -6px -8px -6px;padding:0;border:0;border-radius:22px;background:none;font-size:22px;line-height:1;color:var(--ink-2)}
+.chip{position:relative;display:inline-flex;align-items:center;max-width:100%;height:30px;padding:0 4px 0 11px;border:1px solid #CDBE93;border-radius:15px;background:#FFFBEA;font-size:15px;box-shadow:inset 0 1px 0 #fff}
+.chip::after{content:"";position:absolute;inset:-8px 0}
+.chip>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .go{flex:none;width:20px;font-size:20px;text-align:center}
 .ideas{margin-top:16px;padding:12px 6px 4px 16px}
 .ideas h2{font:700 19px/30px var(--f-display)}
 .idea{display:grid;grid-template-columns:1fr auto 22px;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 4px 0 0;border:0;border-top:1px solid #E6DCC0;
   background:none;text-align:left;font-weight:700;font-size:16.5px}
 .idea:active{background:#F6F0DD}
 .idea>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.idea svg{grid-column:2;width:18px;height:15px;fill:none;stroke:var(--ink-2);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.idea svg{grid-column:2;width:18px;height:18px;fill:#D69A0B;stroke:#8A5E00;stroke-width:1.2;stroke-linejoin:round}
 .idea .go{grid-column:3}
 .go{font-size:24px;line-height:1;color:#A8966F;text-align:right}
 
@@ -653,7 +713,7 @@ Add after the existing rules, before `#toast`. Uses only existing variables. `.g
 
 The plan answers "how do I set the oven". The new tab answers "what do I buy and what do I do before that", for the same dish and the same quantity. The plan arrives exactly as fast as today; the recipe is asked for right after, in the background, and is stored with the Cuaderno row.
 
-Mockup states: `plan-oven`, `plan-recipe`, `plan-recipe-loading`, `plan-recipe-error`, `plan-recipe-saved`, `plan-recipe-cold` (`?s=plan` still opens `plan-oven`).
+Mockup states: `plan-oven`, `plan-recipe`, `plan-recipe-loading`, `plan-recipe-error`, `plan-recipe-saved`, `plan-recipe-mine`, `plan-recipe-cold` (`?s=plan` still opens `plan-oven`).
 
 ### 11.1 Layout
 
@@ -676,13 +736,13 @@ Mockup states: `plan-oven`, `plan-recipe`, `plan-recipe-loading`, `plan-recipe-e
     <button class="btn btn-wide" type="button" id="recipe-retry" hidden>Reintentar</button>
     <div class="meta sub" id="recipe-meta" hidden></div>
     <article class="pad ruled page" id="recipe-page" hidden></article>
-    <button class="btn btn-wide" type="button" id="recipe-save" hidden>Guardar en Recetario</button>
+    <button class="btn btn-wide" type="button" id="recipe-edit" hidden>Editar receta</button>
   </div>
-  <div id="plan-own" hidden><!-- unchanged: #note-sec, #fav, #again, #del --></div>
+  <div id="plan-own" hidden><!-- #note-sec, #fav (now "Guardar en recetas", 11.6), #again, #del --></div>
 </section>
 ```
 
-- The control is the existing `.seg`, the same one the Cuaderno uses for "Todos / Favoritos". No new component and no new look.
+- The control is the existing `.seg`, the same one the Cuaderno uses for "Recetas / Historial". No new component and no new look.
 - It sits right under the title, above the meta lines. It switches everything from there down to the shared footer, so it has to be above all of it; under the meta it would read as part of the oven plan.
 - Switching is one CSS rule with `:has()` (section 10), no JS and no `hidden` toggling. The spec already relies on `:has()` for `.opt:has(:disabled)`.
 - JS does little: `openPlan()` sets `pt-oven` checked (the screen always opens on "En el horno"); a `change` listener on the group scrolls to the top and asks for the recipe when "Receta" is chosen and there is none yet (11.4); a tap on an oven slip goes back to the first tab (11.3).
@@ -696,8 +756,8 @@ Where each thing lives:
 | `#cook-start` and its variants (3.1) | En el horno | Starting the oven is that tab's action. "Receta" has no `.btn-main` |
 | Step cards, Consejo | En el horno | The tip is about the cooking, and it would push the recipe page down |
 | Nota, when it has text | En el horno, above the cards | Today's rule in `openPlan()` (it moves `#note-sec` before `#plan-steps`) is kept as is |
-| Nota when empty, Guardar en favoritos, the re-ask link, Borrar del cuaderno | Shared `#plan-own`, under both tabs | They act on the Cuaderno row, not on one tab |
-| `Rinde…`, `De tu recetario`, the recipe page, Guardar en Recetario or Ver en Recetario | Receta | |
+| Nota when empty, Guardar en recetas, the re-ask link, Borrar del cuaderno | Shared `#plan-own`, under both tabs | They act on the Cuaderno row, not on one tab. One save button keeps the whole dish: plan, recipe and note |
+| `Rinde…`, `Tu receta`, the recipe page, Editar receta | Receta | |
 
 Measured in the mockup with `&safe=1`: the tabs cost about 70px. On the mini, "En el horno" still shows the title, the three meta lines, "Empezar cocción" and the first card down to its Temperatura / Tiempo / Nivel row (bottom at 669px, tab bar at 717px). No state scrolls sideways at 375 or 390, and the last element of every state ends at least 35px above the tab bar at full scroll.
 
@@ -706,22 +766,33 @@ Measured in the mockup with `&safe=1`: the tabs cost about 70px. On the mini, "E
 | State | When | What the user sees |
 |---|---|---|
 | Loading | "Receta" tapped before the recipe arrived, or first time on an old Cuaderno row | `.ficha.wait` with `<h2>Armando la receta</h2>` and the rotating lines of 11.7. The shared footer stays below |
-| Ready, generated | The row has a stored recipe | `.sub` `Rinde 4 porciones.`, the page, then a cream `.btn.btn-wide` `Guardar en Recetario` |
-| Ready, from the Recetario | The row has a recipe id (5.5, section 8) and that recipe exists | `.sub` `Rinde 12 empanadas.` and under it the italic `.from` line `De tu recetario`; the saved recipe as it is; the oven steps at the foot of the page (11.3); a cream `.btn.btn-wide` `Ver en Recetario` that opens `v-recipe` |
-| Saved | After "Guardar en Recetario" | The button is the gold `aria-pressed="true"` state reading `Guardada en Recetario`; tapping it opens the saved recipe |
+| Ready, written by the assistant | The row has a recipe and `recipe_src` is `'sonnet'` | `.sub` `Rinde 4 porciones.` and the page. No button on the tab: saving is in the shared footer (11.6) |
+| Ready, their own | `recipe_src` is `'mine'` | `.sub` `Rinde 12 empanadas.` and under it the italic `.from` line `Tu receta`; their text as they saved it; the oven steps at the foot of the page (11.3); a cream `.btn.btn-wide` `Editar receta` that opens `v-redit` (5.3) |
+| Saved in "Recetas" | The row has the saved flag | Nothing changes on the tab. The footer button is the gold `aria-pressed="true"` state reading `En recetas` (11.6) |
 | Error | The request failed or timed out | `.err` with the message and a cream `.btn.btn-wide` `Reintentar`. The shared footer stays |
 | No oven | The plan has no steps ("Para esto no hace falta horno") | Same as ready, with no oven slip. Nothing is special-cased. If the recipe comes back with no ingredients and no steps: a `.pad` `.blank` `Para esto no hace falta receta.` |
 
-- "Ready, from the Recetario" needs no request: the phone already has the recipes list (section 5). If the row's recipe id is not in the list any more (deleted), the tab behaves as a generated one and asks the server.
+- A recipe of their own needs no request and has no Loading or Error state: it came with the row.
 - Nothing on "En el horno" and nothing on the tab label shows that the recipe is on its way. Someone who taps early sees the waiting card; everyone else never sees a loading state.
 - A background failure is silent. It shows as the Error state only when the tab is open or gets opened.
 - `Rinde…` is hidden when `servings` is empty.
 
 ### 11.3 The recipe page
 
-One component for the three places a recipe is read: `v-recipe` (5.4), `v-today` (6.2) and this tab. It is the `article.pad.ruled.page` of 5.4, with two additions.
+One component for the two places a recipe is read: `v-today` (6.2) and this tab.
 
-Ingredients of a generated recipe put the amount in bold, notebook style, with no "de": `<li><b>500 g</b> papas</li>`. Amount is `qty` and `unit` joined by a space; an ingredient with neither (`Sal y pimienta`) is plain. Recetario recipes are plain lines, as in 5.4.
+```html
+<article class="pad ruled page">
+  <h2>Ingredientes</h2>
+  <ul><li><b>500 g</b> papas</li><!-- … --></ul>
+  <h2>Pasos</h2>
+  <ol><li>Cortá las papas en gajos, sin pelar.</li><!-- … --></ol>
+</article>
+```
+
+The recipe is one ruled page of the pad. Text sits on the 32px rules; step numbers are written in the margin column, left of the red line, like a notebook.
+
+Ingredients written by the assistant put the amount in bold, notebook style, with no "de": `<li><b>500 g</b> papas</li>`. Amount is `qty` and `unit` joined by a space; an ingredient with neither (`Sal y pimienta`) is plain. A recipe of their own is plain lines, as they typed them.
 
 The oven setting is a slip of white card on the yellow page:
 
@@ -736,31 +807,35 @@ The oven setting is a slip of white card on the yellow page:
 - Tapping it goes to "En el horno": one delegated `click` listener on `#recipe-page` checks `pt-oven`, moves focus to it (the tapped button is now in a hidden panel) and scrolls to the top. It is a `<button>` and not a `<label for="pt-oven">`, which would need no JS but would add every slip to the first tab's accessible name.
 - It is 52px tall with 6px above and below: two rules of the page, so the text under it stays on the grid.
 - It shows the four numbers and nothing else. Preheat, tray and reminders stay on the step card.
-- Any plan step that no recipe step points to is listed at the foot of the page under `<h2>En el horno</h2>`: one `<li>` per step with the step's `purpose` (or `Cocción`) and its slip, in an `<ol>` when there are several and a `<ul>` when there is one. This is always the case for a Recetario recipe, whose steps are plain lines. It also means a wrong `oven` index from the model costs nothing: the step is ignored there and the setting still shows at the foot.
+- Any plan step that no recipe step points to is listed at the foot of the page under `<h2>En el horno</h2>`: one `<li>` per step with the step's `purpose` (or `Cocción`) and its slip, in an `<ol>` when there are several and a `<ul>` when there is one. This is always the case for a recipe of their own, whose steps are plain lines. It also means a wrong `oven` index from the model costs nothing: the step is ignored there and the setting still shows at the foot.
 
 Reference code for all of this is `slip()` and `recipePage()` in the mockup.
 
 ### 11.4 When the recipe is asked for
 
-- New plan: `POST /api/suggest` answers as today. Once the plan is on screen, if the row has an id, no stored recipe and no usable Recetario recipe, the phone calls `POST /api/history/:id/recipe` in the background. Nothing is drawn for it.
+- New plan: `POST /api/suggest` answers as today. Once the plan is on screen, if the row has an id and no recipe, the phone calls `POST /api/history/:id/recipe` in the background. Nothing is drawn for it.
 - Tapping "Receta": recipe there, show it. Request in flight, Loading. Neither (a row from before this feature), start the request and show Loading.
+- "Guardar en recetas" on a row that has no recipe yet starts the same request, so everything in "Recetas" ends up with both parts without anyone opening the tab.
 - From the Cuaderno: `GET /api/history` rows carry the recipe, so the tab is instant and costs nothing.
 - The answer is written into the local history cache whether or not the plan screen is still open. No toast either way.
-- The request uses the same 60 s abort as `/api/suggest` (today the timer in `api()` is only set for that path).
+- The request uses the same 60 s abort as `/api/suggest` (today the timer in `api()` is only set for that path). So does `POST /api/history` when a recipe of their own is saved (5.3).
 
 ### 11.5 "Pedir otra sugerencia"
 
-- Generated recipe: both are regenerated. The server clears the stored recipe in the same UPDATE that stores the new plan, the screen comes back on "En el horno", and the recipe is asked for in the background as for a new plan. The prep depends on the method (cut, tray, order), so a recipe written for the old plan cannot stay.
-- Recetario recipe: it stays. Only the plan is asked again, with the recipe id as today, and the slips follow the new plan.
+- Recipe written by the assistant (`'sonnet'`): both are regenerated, saved or not. The server clears the stored recipe in the same UPDATE that stores the new plan, the screen comes back on "En el horno", and the recipe is asked for in the background as for a new plan. The prep depends on the method (cut, tray, order), so a recipe written for the old plan cannot stay.
+- Recipe of their own (`'mine'`): the text is never regenerated. Only the plan is asked again, with the recipe text sent along, and the slips follow the new plan. That UPDATE must not touch `recipe`.
 - A recipe request still in flight for the old plan must not come back: the server stores a recipe only if the row's plan is still the one it was generated for, and the phone drops an answer for a plan it has already replaced.
-- A recipe already saved with "Guardar en Recetario" is its own entry in the Recetario and is not touched. The new generated recipe offers "Guardar en Recetario" again.
+- The row id, the saved flag and the note survive a re-ask, as today.
 
-### 11.6 "Guardar en Recetario"
+### 11.6 "Guardar en recetas"
 
-- Same behaviour as on the idea of the day (6.2): disabled with `Guardando…`, then gold `Guardada en Recetario` plus the toast `Guardada en Recetario`. On failure, a toast with the error and the button comes back.
-- It saves straight away, without the review screen (5.3): nothing was read from a photo, so there is nothing to correct. "Editar" is one tap away on `v-recipe`.
-- What is saved: title = the dish, yield = `servings`, ingredients as lines (`qty unit item`), steps as lines. A step with a slip gets the setting written after its text: `Al horno en la bandeja lisa, con las papas alrededor. P01, 200 °C, 50 min, nivel C.` Plan steps listed at the foot are added as last lines the same way (`Dorar. P07, 230 °C, 8 min, nivel B.`).
-- The stored recipe keeps the id of the saved one, so the button still reads `Guardada en Recetario` next time. If that recipe is no longer in the Recetario, the button goes back to `Guardar en Recetario`. The row does not become a "Con tu receta" row: its plan was not made from that recipe.
+One save button for the whole dish. It is today's `#fav` button with new words, in the shared footer under both tabs. It replaces the two buttons an earlier version of this spec had (one for the plan, one for the recipe).
+
+- `aria-pressed="false"` reads `Guardar en recetas`; pressed (the existing gold state) reads `En recetas`. Toasts: `Guardado en recetas` and `Sacado de recetas`. Same optimistic update and rollback as today (`public/index.html:619-629`).
+- It only sets the saved flag on the Cuaderno row. Nothing is copied: the row already holds the plan and the note, and the recipe as soon as it arrives. If the row has no recipe yet, saving starts that request (11.4).
+- Tapping `En recetas` takes the dish out of "Recetas". The row stays in "Historial" with its plan, recipe and note.
+- On a recipe of their own the button is hidden (`#fav.hidden = row.recipe_src === 'mine'`): it is always in "Recetas", and the way out is `Borrar del cuaderno`. Taken out, their text would live only in "Historial", which shows the newest 100 rows, so one day it would drop out of sight.
+- No review screen on the way in: nothing was read from a photo, so there is nothing to correct.
 
 ### 11.7 Copy
 
@@ -768,11 +843,11 @@ Reference code for all of this is `slip()` and `recipePage()` in the mockup.
 |---|---|
 | Tabs | `En el horno`, `Receta`; group label for screen readers `Qué ver` |
 | Under the tabs | `Rinde 4 porciones.` |
-| Marker for a saved recipe | `De tu recetario` |
+| Markers for a recipe of their own | `Tu receta` on "Receta"; `Con tu receta` in `#plan-meta` on "En el horno" |
 | Page headings | `Ingredientes`, `Pasos`, `En el horno` |
 | Slip | `P01` and `200 °C, 50 min, nivel C`; for screen readers `Ver en el horno` |
-| Buttons | `Guardar en Recetario`, `Guardando…`, `Guardada en Recetario`, `Ver en Recetario`, `Reintentar` |
-| Toast | `Guardada en Recetario` |
+| Buttons | `Guardar en recetas`, `En recetas`, `Editar receta`, `Reintentar` |
+| Toasts | `Guardado en recetas`, `Sacado de recetas` |
 | Loading title | `Armando la receta` |
 | Loading lines (`.rot`) | `Calculando las cantidades…`, `Ordenando los pasos…`, `Acomodándola al plan del horno…`, `Ya casi…` |
 | Loading, screen readers | `Armando la receta. Tarda unos segundos.` |
@@ -799,29 +874,34 @@ Names are suggestions; the shapes are what the screen needs.
 }
 ```
 
-- `servings`: what follows "Rinde", up to 30 characters. It is the typed quantity turned into a yield, and the same text the Recetario keeps.
+- `servings`: what follows "Rinde", up to 30 characters. It is the typed quantity turned into a yield. On a recipe of their own it is the "Rinde" field of 5.3 (up to 60).
 - `ingredients`: 0 to 14. `qty` is a string so it can hold `1/2` or `1,5`; `unit` is short (`g`, `kg`, `cdas`, `dientes`) or empty; `item` up to 40 characters. Amounts are for the quantity the plan was asked with.
 - `steps`: 0 to 8 (both lists empty only when there is nothing to prepare; the tab then shows the `.blank` of 11.2), each one action, up to 90 characters, in voseo. `oven` is the index of a plan step or `null`; each plan step is pointed to once at most, in order.
 - Steps are objects and not plain strings for one reason: the oven setting must match the plan to the letter, so the model only says which plan step a line belongs to and the phone writes the numbers. The prompt must say that step texts carry no program, temperature, minutes or level.
 - If the plan preheats, the prompt asks for an early step that turns the oven on, with no numbers.
 - The call gets the dish, the quantity and the plan JSON. Schema with `additionalProperties: false`, like `RESPONSE_SCHEMA`.
-- Storage: a nullable `recipe TEXT` column on `history` holding this JSON, next to `plan`. No new table: the recipe has no life outside its row, it is deleted with it, and it is set to NULL when the row's plan is asked again. After "Guardar en Recetario" the JSON also carries `saved_id`.
-- Route: `POST /api/history/:id/recipe`, no body, answers `{ recipe }`. If the row already has one it returns it without calling the model, so the same call serves the first request, "Reintentar" and a second phone.
-- `GET /api/history` rows and the `POST /api/suggest` answer include `recipe` (the object or `null`).
+- A recipe of their own (`recipe_src = 'mine'`) has the same three keys with plain strings, as typed in 5.3: `"ingredients": ["12 tapas para horno", "2 latas de atún al natural"]`, `"steps": ["Rehogá la cebolla y el morrón picados."]`. The server trims the lines, drops the empty ones and keeps up to 60 of each. No model call writes or rewrites it. The page code takes both forms (`recipePage()` in the mockup).
+- Storage: the nullable `recipe TEXT` column on `history` holding this JSON, next to `plan`, and `recipe_src` (section 8). No new table: the recipe has no life outside its row and is deleted with it. When the row's plan is asked again, `recipe` is set to NULL only if `recipe_src` is not `'mine'`.
+- Route: `POST /api/history/:id/recipe`, no body, answers `{ recipe }` and sets `recipe_src = 'sonnet'`. If the row already has a recipe, of either source, it returns it without calling the model, so the same call serves the first request, "Reintentar" and a second phone.
+- `GET /api/history` rows and the `POST /api/suggest` answer include `recipe` (the object or `null`) and `recipe_src`.
 - Two phones asking at the same moment make two model calls and the last one is kept. Not worth a lock for two people.
 
 ### 11.9 Check before building, and open items
 
 - Check on the real phones, do not take it from this spec: `:has()` needs iOS 15.4, and the iPhone 13 shipped with 15.0. If either phone is older, replace the rule with two lines in the `change` listener that toggle `hidden` on the panels.
-- The slip and the tabs were only rendered in desktop Chromium at 375 and 390. Look at the slip's bold line on the phone: at 375 it has 273px for `P01` plus `200 °C, 50 min, nivel C`, which fits with room, but a three-digit time with a long level label has not been drawn.
+- The slip, the tabs and the Cuaderno's "Agregar receta" line were only rendered in desktop Chromium at 375 and 390. Look at the slip's bold line on the phone: at 375 it has 273px for `P01` plus `200 °C, 50 min, nivel C`, which fits with room, but a three-digit time with a long level label has not been drawn.
 
 Product judgment, decided here in the simplest way and easy to flip:
 
-- A Recetario recipe is shown as saved. If the couple types "para 6" and the recipe says "Rinde 12 empanadas", the tab shows the amounts for 12. Scaling them would need a model call and the tab would stop being free.
+- A recipe of their own is shown as written and is not scaled. Asking the same dish by hand for another quantity makes a new "Historial" row with a recipe by the assistant; scaling theirs would need a model call that rewrites their text.
+- "Pedir otra sugerencia" on a saved dish whose recipe the assistant wrote replaces that recipe too (11.5). If a saved recipe should never change, treat saved rows like their own ones: keep `recipe` and re-ask only the plan. It is one condition on the server.
+- A recipe of their own cannot be taken out of "Recetas" without deleting it (11.6). The alternative is to show the button and have `GET /api/history` also return every `'mine'` row.
+- Editing a recipe of their own keeps its oven plan (5.3). The alternative is to re-ask the plan on every edit: slower, and a typo fix would cost a model call.
+- The chip on Cocinar is now a shortcut to the saved dish (5.5). The earlier "×, ask without my recipe" is gone, because an ask never carries a recipe now.
+- The gold star stays as the mark of a saved dish (Historial rows, the footer button, "Ideas para ahora"), although the word on screen is now "Recetas". It is the glyph the app already has; the open-book glyph an earlier version of this spec drew is not used anywhere.
 - A note with text shows only on "En el horno" (today's placement rule). The alternative is to keep the note always in the shared footer, which undoes the "note first" rule of the plan screen.
-- On "Receta" two buttons start with "Guardar": `Guardar en Recetario` under the page and `Guardar en favoritos` in the footer. They keep different things (the recipe, the plan). If it confuses, hide `#fav` while "Receta" is chosen: one more `:has()` rule.
-- "Pasos" are numbered in the margin, like every recipe page in this spec (5.4), and not bulleted: the order matters and the oven slips sit inside it. Ingredients are the plain list. If bullets were meant literally for the steps too, swap the `<ol>` for a `<ul>` and the margin numbers go away.
+- "Pasos" are numbered in the margin, like every recipe page in this spec (11.3), and not bulleted: the order matters and the oven slips sit inside it. Ingredients are the plain list. If bullets were meant literally for the steps too, swap the `<ol>` for a `<ul>` and the margin numbers go away.
 - The recipe mentions the preheat only as "Prendé el horno así va calentando.", with no minutes, so the plan stays the one place with numbers.
-- Generated ingredients are structured (`qty`, `unit`, `item`) only to print the amount in bold. If that is not worth the schema, use plain lines like the Recetario and drop the bold.
+- Ingredients written by the assistant are structured (`qty`, `unit`, `item`) only to print the amount in bold. If that is not worth the schema, use plain lines like their own recipes and drop the bold.
 
-Left out on purpose: ticking off ingredients, a shopping list, a control to change the portions on the tab, editing a generated recipe before saving it, remembering the last tab, swiping between tabs, a spinner on the tab label, regenerating only the recipe.
+Left out on purpose: ticking off ingredients, a shopping list, a control to change the portions on the tab, editing a recipe the assistant wrote, remembering the last tab, swiping between tabs, a spinner on the tab label, regenerating only the recipe.

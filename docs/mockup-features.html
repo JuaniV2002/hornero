@@ -287,9 +287,9 @@ li:last-child>.row{border-bottom:0}
 .sw:checked{border-color:#4F2A11;background:#8C4E28}
 .sw:checked::after{transform:translateX(30px)}
 
-/* Recetario */
-.rec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
-.rec-head .btn{min-height:44px;padding:0 14px;font-size:15px}
+/* Cuaderno: the "Agregar receta" line. Add and edit forms */
+.row.add{min-height:52px;color:var(--ink-2)}
+.row .plus{justify-self:center;font:700 27px/1 var(--f-display)}
 .err+.form{margin-top:12px}
 .form .field{margin:6px 0 14px}
 .form textarea.field{resize:vertical}
@@ -297,7 +297,7 @@ li:last-child>.row{border-bottom:0}
 #v-rnew .sub,#v-redit .sub{margin:6px 0 16px}
 .or{margin:12px 0;text-align:center;color:var(--ink-2)}
 .file:focus-within{outline:3px solid var(--blue);outline-offset:2px}
-#v-recipe .sub,#v-today .sub{margin:6px 0 16px}
+#v-today .sub{margin:6px 0 16px}
 .page{--mx:38px;--lh:32px;--ry:13px;margin:16px 0;padding:16px 14px 32px calc(var(--mx) + 16px);line-height:32px}
 .page h2{font:700 20px/32px var(--f-display)}
 .page ul+h2{margin-top:32px}
@@ -308,16 +308,17 @@ li:last-child>.row{border-bottom:0}
 
 /* Cocinar: recipe chip and "Ideas para ahora" */
 .using{display:flex;align-items:center;min-height:48px;margin-top:-16px}
-.chip{display:inline-flex;align-items:center;max-width:100%;height:30px;padding-left:11px;border:1px solid #CDBE93;border-radius:15px;background:#FFFBEA;font-size:15px;box-shadow:inset 0 1px 0 #fff}
-.chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip button{flex:none;width:44px;height:44px;margin:-8px -6px -8px -6px;padding:0;border:0;border-radius:22px;background:none;font-size:22px;line-height:1;color:var(--ink-2)}
+.chip{position:relative;display:inline-flex;align-items:center;max-width:100%;height:30px;padding:0 4px 0 11px;border:1px solid #CDBE93;border-radius:15px;background:#FFFBEA;font-size:15px;box-shadow:inset 0 1px 0 #fff}
+.chip::after{content:"";position:absolute;inset:-8px 0}
+.chip>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .go{flex:none;width:20px;font-size:20px;text-align:center}
 .ideas{margin-top:16px;padding:12px 6px 4px 16px}
 .ideas h2{font:700 19px/30px var(--f-display)}
 .idea{display:grid;grid-template-columns:1fr auto 22px;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 4px 0 0;border:0;border-top:1px solid #E6DCC0;
   background:none;text-align:left;font-weight:700;font-size:16.5px}
 .idea:active{background:#F6F0DD}
 .idea>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.idea svg{grid-column:2;width:18px;height:15px;fill:none;stroke:var(--ink-2);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.idea svg{grid-column:2;width:18px;height:18px;fill:#D69A0B;stroke:#8A5E00;stroke-width:1.2;stroke-linejoin:round}
 .idea .go{grid-column:3}
 .go{font-size:24px;line-height:1;color:#A8966F;text-align:right}
 
@@ -395,7 +396,7 @@ html.safe .sheet{padding-bottom:48px}
       <button class="btn btn-wide" type="button" id="recipe-retry" hidden>Reintentar</button>
       <div class="meta sub" id="recipe-meta" hidden></div>
       <article class="pad ruled page" id="recipe-page" hidden></article>
-      <button class="btn btn-wide" type="button" id="recipe-save" hidden>Guardar en Recetario</button>
+      <button class="btn btn-wide" type="button" id="recipe-edit" hidden>Editar receta</button>
     </div>
     <div id="plan-own">
       <section class="pad ruled note">
@@ -403,7 +404,7 @@ html.safe .sheet{padding-bottom:48px}
         <p class="sub">Todavía sin nota. Anotá cómo salió, para la próxima.</p>
         <div class="acts"><button class="btn" type="button">Agregar nota</button></div>
       </section>
-      <button class="btn btn-wide" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>Guardar en favoritos</span></button>
+      <button class="btn btn-wide" type="button" id="fav" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span id="fav-txt">Guardar en recetas</span></button>
       <button class="quiet" type="button" id="again" hidden>¿No te convence? Pedir otra sugerencia</button>
       <button class="quiet" type="button">Borrar del cuaderno</button>
     </div>
@@ -433,12 +434,12 @@ html.safe .sheet{padding-bottom:48px}
     <p class="sub hint" id="cook-nopush">Sin avisos en este teléfono. Mirá el reloj acá.</p>
   </section>
 
-  <!-- HOME worst case: live strip + chip + idea card -->
+  <!-- HOME worst case: live strip + chip (shortcut to a saved dish) + idea card -->
   <section data-s="home" data-tab="home" data-live="Pollo al horno con papas a la provenzal|24:10" hidden>
     <form class="pad ruled ask" novalidate>
       <h1><label for="dish">¿Qué cocinamos hoy?</label></h1>
       <input class="field" id="dish" type="text" value="empanadas de atún">
-      <p class="using"><span class="chip"><span>Usando tu receta: <b>Empanadas de atún de la abuela Marta</b></span><button type="button" aria-label="No usar la receta">×</button></span></p>
+      <p class="using"><button class="chip" type="button"><span>En tus recetas: <b>Empanadas de atún de la abuela Marta</b></span><span class="go" aria-hidden="true">›</span></button></p>
       <label class="lbl" for="qty">Cantidad (opcional)</label>
       <input class="field" id="qty" type="text" placeholder="12 empanadas">
       <button class="btn btn-main btn-wide" type="button">Ver cómo hornearlo</button>
@@ -446,32 +447,31 @@ html.safe .sheet{padding-bottom:48px}
     <section class="ficha ideas" aria-labelledby="ideas-h">
       <h2 id="ideas-h">Ideas para ahora</h2>
       <button class="idea" type="button"><span>Budín de limón</span>
-        <svg viewBox="0 0 26 22" role="img" aria-label="De tu Recetario"><path d="M13 5C10.5 3.2 7 3 3 3.5v14c4-.5 7.5-.3 10 1.5 2.5-1.8 6-2 10-1.5v-14C19 3 15.5 3.2 13 5zM13 5v14"/></svg>
+        <svg role="img" aria-label="De tus recetas"><use href="#i-star"/></svg>
         <span class="go" aria-hidden="true">›</span></button>
       <button class="idea" type="button"><span>Scones de queso</span><span class="go" aria-hidden="true">›</span></button>
       <button class="idea" type="button"><span>Tostados de jamón y queso gratinados</span>
-        <svg viewBox="0 0 26 22" role="img" aria-label="De tu Recetario"><path d="M13 5C10.5 3.2 7 3 3 3.5v14c4-.5 7.5-.3 10 1.5 2.5-1.8 6-2 10-1.5v-14C19 3 15.5 3.2 13 5zM13 5v14"/></svg>
+        <svg role="img" aria-label="De tus recetas"><use href="#i-star"/></svg>
         <span class="go" aria-hidden="true">›</span></button>
       <button class="idea" type="button"><span>Granola casera</span><span class="go" aria-hidden="true">›</span></button>
       <button class="idea" type="button"><span>Hoy: empanadas de atún</span><span class="go" aria-hidden="true">›</span></button>
     </section>
   </section>
 
-  <!-- RECETARIO -->
-  <section data-s="recipes" data-tab="recipes" hidden>
-    <div class="rec-head"><h1 class="title">Recetario</h1><button class="btn" type="button">Agregar</button></div>
-    <div class="pad book"><ul>
-      <li><button class="row" type="button"><span class="mid"><b>Empanadas de atún</b><span class="info"><span>8 ingredientes, 5 pasos, rinde 12 empanadas</span></span></span><span class="go" aria-hidden="true">›</span></button></li>
-      <li><button class="row" type="button"><span class="mid"><b>Tarta de zapallitos y queso de la tía Nélida</b><span class="info"><span>9 ingredientes, 6 pasos</span></span></span><span class="go" aria-hidden="true">›</span></button></li>
-      <li><button class="row" type="button"><span class="mid"><b>Budín de limón</b><span class="info"><span>7 ingredientes, 4 pasos, rinde 1 molde</span></span></span><span class="go" aria-hidden="true">›</span></button></li>
-    </ul></div>
-  </section>
-  <section data-s="recipes-empty" data-tab="recipes" hidden>
-    <div class="rec-head"><h1 class="title">Recetario</h1></div>
-    <div class="pad book"><div class="blank"><p>Todavía no hay recetas. Pegá una o sacale una foto a la del libro.</p><button class="btn btn-main" type="button">Agregar receta</button></div></div>
+  <!-- CUADERNO: one section, painted by JS from BOOK. "Recetas" (saved rows) and "Historial" (every row). -->
+  <section id="v-book" data-tab="book" hidden>
+    <div class="book-head">
+      <h1 class="title">Cuaderno</h1>
+      <div class="seg" role="radiogroup" aria-label="Qué mostrar">
+        <input class="sr" type="radio" name="f" id="f-fav" value="fav" checked><label for="f-fav">Recetas</label>
+        <input class="sr" type="radio" name="f" id="f-all" value=""><label for="f-all">Historial</label>
+      </div>
+    </div>
+    <div class="pad book" id="book"></div>
   </section>
 
-  <section id="v-rnew" data-s="rnew" data-back="Recetario" data-tab="recipes" hidden>
+  <!-- ADD A RECIPE: opened from the "Agregar receta" line of Recetas -->
+  <section id="v-rnew" data-s="rnew" data-back="Cuaderno" data-tab="book" hidden>
     <h1 class="title">Receta nueva</h1>
     <p class="sub">Pegá el texto o usá una foto. Antes de guardar la revisás.</p>
     <p class="err">No pude leer la receta. Probá con una foto más nítida o pegá el texto.</p>
@@ -488,13 +488,13 @@ html.safe .sheet{padding-bottom:48px}
     </label>
     <button class="quiet" type="button">Escribirla a mano</button>
   </section>
-  <section data-s="rnew-wait" data-back="Recetario" data-tab="recipes" hidden>
+  <section data-s="rnew-wait" data-back="Cuaderno" data-tab="book" hidden>
     <h1 class="title">Receta nueva</h1>
     <p class="sub" style="margin:6px 0 16px">Pegá el texto o usá una foto. Antes de guardar la revisás.</p>
     <div class="ficha wait" role="status"><h2>Leyendo la receta</h2><p class="rot" aria-hidden="true"><span>Mirando lo que mandaste…</span><span>Separando los ingredientes…</span><span>Ordenando los pasos…</span><span>Ya casi…</span></p></div>
   </section>
 
-  <section id="v-redit" data-s="redit" data-back="Recetario" data-tab="recipes" hidden>
+  <section id="v-redit" data-s="redit" data-back="Cuaderno" data-tab="book" hidden>
     <h1 class="title">Revisá la receta</h1>
     <p class="sub">Corregí lo que haga falta. Un ingrediente o un paso por renglón.</p>
     <form class="pad form" novalidate>
@@ -519,24 +519,16 @@ Rellená las tapas, cerrá con repulgue y pintá con huevo.</textarea>
     <button class="quiet" type="button">Descartar</button>
   </section>
 
-  <section id="v-recipe" data-s="recipe" data-back="Recetario" data-tab="recipes" hidden>
-    <h1 class="title">Empanadas de atún</h1>
-    <p class="sub">Rinde 12 empanadas</p>
-    <button class="btn btn-main btn-wide" type="button">Cocinar esta</button>
-    <article class="pad ruled page">
-      <h2>Ingredientes</h2>
-      <ul><li>12 tapas para horno</li><li>2 latas de atún al natural</li><li>1 cebolla grande</li><li>1/2 morrón rojo</li><li>2 huevos duros</li><li>Aceitunas verdes, sal y pimentón</li></ul>
-      <h2>Pasos</h2>
-      <ol><li>Rehogá la cebolla y el morrón picados hasta que estén tiernos.</li><li>Mezclá con el atún escurrido, los huevos duros picados y las aceitunas.</li><li>Rellená las tapas, cerrá con repulgue y pintá con huevo.</li><li>Al horno hasta que estén doradas.</li></ol>
-    </article>
-    <button class="btn btn-wide" type="button">Editar</button>
-    <button class="quiet" type="button">Borrar del recetario</button>
+  <section data-s="redit-wait" data-back="Cuaderno" data-tab="book" hidden>
+    <h1 class="title">Revisá la receta</h1>
+    <p class="sub" style="margin:6px 0 16px">Corregí lo que haga falta. Un ingrediente o un paso por renglón.</p>
+    <div class="ficha wait" role="status"><h2>Guardando la receta</h2><span class="sr">Guardando la receta y armando el plan del horno. Tarda unos segundos.</span><p class="rot" aria-hidden="true"><span>Anotando la receta…</span><span>Viendo cómo va al horno…</span><span>Eligiendo el programa…</span><span>Ya casi…</span></p></div>
   </section>
 
   <section id="v-today" data-s="today" data-back="Cocinar" data-tab="home" hidden>
     <h1 class="title">Empanadas de atún</h1>
     <p class="sub">La idea de hoy. Rinde 12 empanadas.</p>
-    <button class="btn btn-main btn-wide" type="button">Guardar en Recetario</button>
+    <button class="btn btn-main btn-wide" type="button">Guardar en recetas</button>
     <article class="pad ruled page">
       <h2>Ingredientes</h2>
       <ul><li>12 tapas para horno</li><li>2 latas de atún al natural</li><li>1 cebolla grande</li></ul>
@@ -593,10 +585,6 @@ Rellená las tapas, cerrá con repulgue y pintá con huevo.</textarea>
   <button class="tab" type="button" data-go="book">
     <svg viewBox="0 0 26 22" aria-hidden="true"><rect x="5" y="1.5" width="16" height="19" rx="2"/><path d="M9 1.5v19M12.5 7h5M12.5 11h5"/></svg>
     Cuaderno
-  </button>
-  <button class="tab" type="button" data-go="recipes">
-    <svg viewBox="0 0 26 22" aria-hidden="true"><path d="M13 5C10.5 3.2 7 3 3 3.5v14c4-.5 7.5-.3 10 1.5 2.5-1.8 6-2 10-1.5v-14C19 3 15.5 3.2 13 5zM13 5v14"/></svg>
-    Recetario
   </button>
 </nav>
 
@@ -719,7 +707,7 @@ const COOK = {
   'cook-paused': { what: 'En pausa', clock: '24:10', idle: 1, next: ['Los avisos también están en pausa'], go: 'Seguir', main: 1, step: S1, burn: 1 },
   'cook-done':   { what: 'Se cumplió el tiempo', clock: 'Listo', word: 1, next: ['Ya se puede sacar del horno'], go: 'Anotar cómo salió', main: 1, tip: 1, done: 1 },
 };
-// Plan tabs. A recipe made by the assistant has {qty, unit, item} ingredients and {text, oven} steps; one from the Recetario has plain lines.
+// Plan tabs. A recipe made by the assistant has {qty, unit, item} ingredients and {text, oven} steps; one of their own has plain lines.
 const POLLO = { dish: 'Pollo al horno con papas', quantity: 'para 4', assumption: 'Calculé 1 pollo de 1,5 kg trozado y 500 g de papas.',
   sum: '2 pasos, 58 min de horno más 10 de precalentado.', steps: [S1, S2], tip: 'Secá bien la piel con papel antes de condimentar: así queda crocante.' };
 const R_POLLO = { servings: '4 porciones', ingredients: [
@@ -747,7 +735,8 @@ const PLAN = {
   'plan-recipe':         { plan: POLLO, recipe: R_POLLO, tab: 1 },
   'plan-recipe-loading': { plan: { ...POLLO, from: ['De tu cuaderno'] }, tab: 1, wait: 1, back: 'Cuaderno', lit: 'book', again: 1 },
   'plan-recipe-error':   { plan: POLLO, tab: 1, err: 'No pude armar la receta. Probá de nuevo.' },
-  'plan-recipe-saved':   { plan: EMPANADAS, recipe: R_EMPANADAS, tab: 1, back: 'Recetario', lit: 'recipes' },
+  'plan-recipe-saved':   { plan: { ...POLLO, from: ['De tu cuaderno'] }, recipe: R_POLLO, tab: 1, back: 'Cuaderno', lit: 'book', again: 1, saved: 1 },
+  'plan-recipe-mine':    { plan: EMPANADAS, recipe: R_EMPANADAS, tab: 1, back: 'Cuaderno', lit: 'book', again: 1 },
   'plan-recipe-cold':    { plan: RUSA, recipe: R_RUSA, tab: 1 },
 };
 const q = new URLSearchParams(location.search);
@@ -816,7 +805,7 @@ function recipePage(page, r, steps) {
     ol.append(li);
   }
   if (r.steps.length) page.append(h('h2', '', 'Pasos'), ol);
-  // Plan steps no recipe step points to (always the case for a Recetario recipe) close the page.
+  // Plan steps no recipe step points to (always the case for a recipe of their own) close the page.
   const rest = steps.filter((_, i) => !used.has(i));
   if (rest.length) {
     const list = h(rest.length > 1 ? 'ol' : 'ul');
@@ -843,21 +832,75 @@ function paintPlan(p) {
   $('plan-tip').hidden = !steps.length;
   $('plan-tip-text').textContent = plan.tip;
   $('again').hidden = !p.again;
+  // One save button for the whole dish. A recipe of their own is always in Recetas, so it has none.
+  $('fav').hidden = !!(r && r.mine);
+  $('fav').setAttribute('aria-pressed', String(!!p.saved));
+  $('fav-txt').textContent = p.saved ? 'En recetas' : 'Guardar en recetas';
   $('pt-recipe').checked = !!p.tab;
   $('recipe-wait').hidden = !p.wait;
   $('recipe-err').hidden = $('recipe-retry').hidden = !p.err;
   $('recipe-err').textContent = p.err || '';
   if (!r || p.wait || p.err) return;
-  $('recipe-meta').hidden = $('recipe-page').hidden = $('recipe-save').hidden = false;
+  $('recipe-meta').hidden = $('recipe-page').hidden = false;
+  $('recipe-edit').hidden = !r.mine;
   if (r.servings) $('recipe-meta').append(h('p', '', 'Rinde ' + r.servings + '.'));
-  if (r.mine) $('recipe-meta').append(h('p', 'from', 'De tu recetario'));
-  $('recipe-save').textContent = r.mine ? 'Ver en Recetario' : 'Guardar en Recetario';
+  if (r.mine) $('recipe-meta').append(h('p', 'from', 'Tu receta'));
   recipePage($('recipe-page'), r, steps);
+}
+
+// Cuaderno. saved = in Recetas (the favorite column); mine = a recipe of their own.
+const ROWS = [
+  { dish: 'Empanadas de atún', pills: ['P01'], info: 'hoy, 12 empanadas', saved: 1, mine: 1 },
+  { dish: 'Pollo al horno con papas', pills: ['P01', 'P07'], info: 'ayer, para 4', saved: 1, note: 'Salió muy bien. La próxima, 5 min menos de dorado.' },
+  { dish: 'Pizza casera', pills: ['P08'], info: '5 dic, 2 pizzas' },
+  { dish: 'Lasaña de verdura y ricota de la tía Nélida', pills: ['P01', 'P07'], info: '2 dic, para 6', saved: 1 },
+  { dish: 'Ensalada rusa', pills: ['Sin horno'], info: '30 nov, para 6' },
+  { dish: 'Tostadas', pills: ['P07'], info: '28 nov' },
+];
+const BOOK = {
+  'book':         { rows: ROWS, recetas: 1 },
+  'book-empty':   { rows: ROWS.map((x) => ({ ...x, saved: 0 })), recetas: 1 },
+  'book-history': { rows: ROWS },
+};
+function paintBook(b) {
+  $('f-all').checked = !b.recetas;
+  const list = b.recetas ? b.rows.filter((x) => x.saved) : b.rows;
+  if (!list.length) {
+    const blank = h('div', 'blank'), btn = h('button', 'btn btn-main', 'Agregar receta');
+    btn.type = 'button';
+    blank.append(h('p', '', 'Todavía no hay recetas. Abrí un plato y tocá "Guardar en recetas", o agregá una tuya.'), btn);
+    $('book').append(blank);
+    return;
+  }
+  const ul = h('ul');
+  if (b.recetas) {
+    const add = h('button', 'row add'), plus = h('span', 'plus', '+'), mid = h('span', 'mid');
+    add.type = 'button'; add.id = 'rec-add';
+    plus.setAttribute('aria-hidden', 'true');
+    mid.append(h('b', '', 'Agregar receta'));
+    add.append(plus, mid);
+    const li = h('li'); li.append(add); ul.append(li);
+  }
+  for (const x of list) {
+    const row = h('button', 'row'), mid = h('span', 'mid'), info = h('span', 'info'), go = h('span', 'go', '›');
+    row.type = 'button';
+    if (x.saved && !b.recetas) {  // the star only tells rows apart on Historial
+      row.append($('fav').querySelector('svg').cloneNode(true), h('span', 'sr', 'En recetas: '));
+    }
+    for (const p of x.pills) info.append(h('span', 'pill', p));
+    info.append(h('span', '', x.info));
+    mid.append(h('b', '', x.dish), info);
+    if (x.note) mid.append(h('span', 'hand', x.note));
+    go.setAttribute('aria-hidden', 'true');
+    row.append(mid, go);
+    const li = h('li'); li.append(row); ul.append(li);
+  }
+  $('book').append(ul);
 }
 
 const sections = [...document.querySelectorAll('main > section[data-s]')];
 const sheets = [...document.querySelectorAll('dialog[data-s]')];
-const names = ['home-plain', ...Object.keys(PLAN), ...sections.map((x) => x.dataset.s), ...Object.keys(COOK), ...sheets.map((x) => x.dataset.s)];
+const names = ['home-plain', ...Object.keys(PLAN), 'home', ...Object.keys(BOOK), ...sections.map((x) => x.dataset.s).filter((n) => n !== 'home'), ...Object.keys(COOK), ...sheets.map((x) => x.dataset.s)];
 let view = sections.find((x) => x.dataset.s === s);
 if (s === 'home-plain') {  // Cocinar on a normal day: no cooking running, no recipe chip
   view = sections.find((x) => x.dataset.s === 'home');
@@ -867,6 +910,7 @@ if (s === 'home-plain') {  // Cocinar on a normal day: no cooking running, no re
 const sheet = sheets.find((x) => x.dataset.s === s);
 if (COOK[s]) { view = $('v-cook'); paintCook(COOK[s]); }
 if (PLAN[s]) { view = $('v-plan'); view.dataset.back = PLAN[s].back || 'Cocinar'; view.dataset.tab = PLAN[s].lit || 'home'; paintPlan(PLAN[s]); }
+if (BOOK[s]) { view = $('v-book'); paintBook(BOOK[s]); }
 if (sheet) view = sections.find((x) => x.dataset.s === 'home');
 if (!view) {
   view = $('index');
