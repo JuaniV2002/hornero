@@ -600,6 +600,7 @@ function show(view, back) {
   $('back').textContent = view === 'redit' && editRow ? 'Volver' : form || from === 'book' ? 'Cuaderno' : 'Cocinar';
   const tab = view === 'plan' || (view === 'redit' && editRow) ? from : form ? 'book' : view;
   if (view === 'home') paintUsing(); // the Cuaderno may have changed since it was typed
+  if (view === 'plan') paintRecipe(); // a recipe may have landed while it was away
   for (const t of document.querySelectorAll('.tab')) {
     if (t.dataset.go === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   }
@@ -714,7 +715,6 @@ function openPlan(row, origin, cached, onRecipe) {
   $('fav').hidden = row.recipe_src === 'mine'; // always in Recetas; the way out is deleting it
   paintFav();
   paintNote(false);
-  paintRecipe();
   show('plan');
 }
 
@@ -743,13 +743,14 @@ function getRecipe(row) {
     paintRecipe();
   }).catch((e) => {
     if (recipeReq.get(id) !== req) return;
-    if (e instanceof AuthError) recipeReq.delete(id); else req.err = e.message; // shown only when the tab is open
+    if (e instanceof AuthError) { recipeReq.delete(id); return; } // the gate is up; painting would ask again
+    req.err = e.message; // shown only when the tab is open
     paintRecipe();
   });
 }
 
 function paintRecipe() {
-  if (!current || current.id == null) return;
+  if (!current || current.id == null || $('v-plan').hidden) return; // show('plan') paints it
   const r = current.recipe, req = recipeReq.get(current.id), live = req && req.plan === planOf(current) ? req : null;
   if (!r && !live && $('pt-recipe').checked) { getRecipe(current); return; } // a row from before recipes: ask now
   $('recipe-wait').hidden = !!r || !live || !!live.err;
@@ -930,7 +931,9 @@ async function ask(dish, quantity, fresh, rowId) {
     keep();
     $('ask').reset();
     paintUsing();
-    openPlan(row, 'home', !!cached);
+    if (!$('v-home').hidden) openPlan(row, 'home', !!cached); // they may have gone to the Cuaderno meanwhile
+    else if (!$('v-book').hidden) renderBook();
+    else if (!$('v-plan').hidden && current && current.id === id) openPlan(row, from, !!cached, $('pt-recipe').checked); // this dish's old plan is open
     if (id != null) getRecipe(row); // in the background, for when they open "Receta"
   } catch (err) {
     if (!(err instanceof AuthError)) { $('ask-err').textContent = err.message; $('ask-err').hidden = false; }
@@ -1124,6 +1127,7 @@ $('rnew-hand').addEventListener('click', () => openRedit(null, {}));
 
 const lines = (v) => v.split('\n').map((l) => l.trim()).filter(Boolean);
 const reditFields = ['r-title', 'r-yield', 'r-ing', 'r-steps'];
+let reditFlow = 0, reditSaving = false; // which form is open; one save at a time, so no duplicate row
 function reditBusy(on) {
   $('redit').hidden = $('redit-drop').hidden = on && !editRow;
   $('redit-wait').hidden = !on || !!editRow; // an edit is a plain write: the button waits instead
@@ -1139,7 +1143,9 @@ function openRedit(row, f) {
   $('r-ing').value = (f.ingredients || []).map(String).join('\n');
   $('r-steps').value = (f.steps || []).map(String).join('\n');
   $('redit-err').hidden = true;
+  reditFlow++;
   reditBusy(false);
+  $('redit-save').disabled = reditSaving; // the last form's save is still out
   show('redit');
 }
 function leaveRedit() {
@@ -1150,12 +1156,15 @@ function leaveRedit() {
 $('redit-drop').addEventListener('click', leaveRedit);
 $('redit').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (reditSaving) return;
+  const flow = reditFlow, here = () => flow === reditFlow && !$('v-redit').hidden; // still on this form
   const err = (msg) => { $('redit-err').textContent = msg; $('redit-err').hidden = false; };
   const body = { dish: $('r-title').value.trim(), servings: $('r-yield').value.trim(), ingredients: lines($('r-ing').value), steps: lines($('r-steps').value) };
   if (!body.dish) { err('Ponele un título.'); $('r-title').focus(); return; }
   if (!body.ingredients.length && !body.steps.length) { err('Falta al menos un ingrediente o un paso.'); $('r-ing').focus(); return; }
   $('redit-err').hidden = true;
   const edit = editRow;
+  reditSaving = true;
   reditBusy(true);
   try {
     if (edit) {
@@ -1163,20 +1172,21 @@ $('redit').addEventListener('submit', async (e) => {
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
       patchRow(edit.id, { dish: row.dish, quantity: row.quantity, recipe: row.recipe });
       // still on the form, or already back on this plan (left while saving): show the edited recipe
-      if (current && current.id === edit.id && (!$('v-redit').hidden || !$('v-plan').hidden)) openPlan(current, from, true, true);
+      if (current && current.id === edit.id && (here() || !$('v-plan').hidden)) openPlan(current, from, true, true);
     } else {
       const row = toRow(await api('/api/history', body));
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
       if (rows) rows = [row, ...rows.filter((r) => r.id !== row.id)];
       keep();
-      if (!$('v-redit').hidden) openPlan(row, 'book', true);
+      if (here()) openPlan(row, 'book', true);
       else if (!$('v-book').hidden) renderBook();
     }
     toast('Receta guardada');
   } catch (e) {
-    if (!(e instanceof AuthError)) err(e.message); // the form comes back with everything that was typed
+    if (!(e instanceof AuthError)) { if (here()) err(e.message); else toast(e.message); } // the form comes back with everything that was typed
   } finally {
-    reditBusy(false);
+    reditSaving = false;
+    if (flow === reditFlow) reditBusy(false); else $('redit-save').disabled = false;
   }
 });
 
