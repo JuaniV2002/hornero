@@ -54,6 +54,9 @@ async function suggest(request, env, makeClient) {
     return json({ id: row.id, ...row.plan, cached: true, favorite: row.favorite, note: row.note });
   }
 
+  // Asking again: the note left on that row (e.g. "salió seco") steers the new plan.
+  const note = prev?.note ? `\nNota de la última vez que lo cocinaron (ajustá el plan según esto): ${prev.note}` : "";
+
   let response;
   try {
     response = await makeClient(env).beta.messages.create({
@@ -62,7 +65,7 @@ async function suggest(request, env, makeClient) {
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: `Comida: ${dish}\nCantidad: ${quantity || "no especificada"}` }],
+      messages: [{ role: "user", content: `Comida: ${dish}\nCantidad: ${quantity || "no especificada"}${note}` }],
       output_config: { effort: "low", format: { type: "json_schema", schema: RESPONSE_SCHEMA } },
     });
   } catch (err) {

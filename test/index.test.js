@@ -153,6 +153,9 @@ test("suggest: repeated dish answers from history without calling Claude; fresh:
 
   const fresh = await (await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo al horno", quantity: "1 kg", fresh: true } }), env, ai.make)).json();
   assert.equal(ai.calls.length, 3);
+  assert.doesNotMatch(ai.calls[0].messages[0].content, /Nota/);
+  assert.doesNotMatch(ai.calls[1].messages[0].content, /Nota/); // other quantity: no saved row, no note
+  assert.match(ai.calls[2].messages[0].content, /Nota de la última vez[^\n]*: salió seco$/);
   assert.equal(fresh.cached, undefined);
   assert.equal(fresh.id, 1); // replaced in place, see the fresh test below
 });
