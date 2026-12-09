@@ -599,6 +599,7 @@ function show(view, back) {
   $('back').hidden = view !== 'plan' && !form;
   $('back').textContent = view === 'redit' && editRow ? 'Volver' : form || from === 'book' ? 'Cuaderno' : 'Cocinar';
   const tab = view === 'plan' || (view === 'redit' && editRow) ? from : form ? 'book' : view;
+  if (view === 'home') paintUsing(); // the Cuaderno may have changed since it was typed
   for (const t of document.querySelectorAll('.tab')) {
     if (t.dataset.go === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   }
@@ -1055,7 +1056,7 @@ function paintUsing() {
   if (k.length >= 4 && rows) {
     for (const r of rows) {
       if (!r.favorite) continue;
-      const names = [key(title(r)), key(r.dish)].filter(Boolean);
+      const names = [key(title(r)), key(r.dish)].filter((n) => n.length >= 4); // a short saved name ("pan") would sit inside too many dishes
       const exact = names.includes(k);
       if (!exact && !names.some((n) => n.includes(k) || k.includes(n))) continue;
       const rank = (exact ? 0 : 2e3) + (r.recipe_src === 'mine' ? 0 : 1e3) + title(r).length; // exact, then theirs, then shortest
@@ -1161,7 +1162,8 @@ $('redit').addEventListener('submit', async (e) => {
       const row = toRow(await api('/api/history/' + encodeURIComponent(edit.id), body));
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
       patchRow(edit.id, { dish: row.dish, quantity: row.quantity, recipe: row.recipe });
-      if (!$('v-redit').hidden && current && current.id === edit.id) openPlan(current, from, true, true);
+      // still on the form, or already back on this plan (left while saving): show the edited recipe
+      if (current && current.id === edit.id && (!$('v-redit').hidden || !$('v-plan').hidden)) openPlan(current, from, true, true);
     } else {
       const row = toRow(await api('/api/history', body));
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
