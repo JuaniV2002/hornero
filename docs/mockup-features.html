@@ -110,8 +110,6 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 
 /* Plan */
 .meta{margin:8px 0 18px;display:grid;gap:4px}
-.cached{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-4px 0 16px}
-.cached .btn{min-height:44px;padding:0 14px;font-size:15px}
 .quiet{display:block;min-height:44px;margin:14px auto 0;padding:0 14px;border:0;background:none;color:var(--ink-2);font:inherit;font-size:15px;text-decoration:underline}
 .meta .sum{color:var(--ink);font-weight:700}
 .step{margin-bottom:16px}
@@ -126,8 +124,10 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .facts div+div{border-left:1px solid #DDD2B4;box-shadow:inset 1px 0 0 #fff}
 .facts dt{font-size:13.5px;color:var(--ink-2)}
 .facts dd{font:700 23px/1.25 var(--f-display)}
-.facts small{display:block;font:400 12.5px/1.2 var(--f-ui);color:var(--ink-2)}
 .how{margin-top:12px;display:grid;gap:4px;font-size:16px}
+.how li{position:relative;padding-left:16px}
+.how li::before{content:"";position:absolute;left:2px;top:.6em;width:6px;height:6px;border-radius:50%;background:var(--margin)}
+.meta .from{font-size:14px;font-style:italic}
 .tip{margin:4px 0 16px;font-size:16.5px}
 .tip h3,.note h3{font:700 18px/30px var(--f-display)}
 .note{--lh:30px;--ry:15px;margin-bottom:16px}
@@ -321,6 +321,21 @@ li:last-child>.row{border-bottom:0}
 .idea .go{grid-column:3}
 .go{font-size:24px;line-height:1;color:#A8966F;text-align:right}
 
+/* Plan: two tabs and the recipe page */
+#v-plan .seg{margin:12px 0 14px}
+#v-plan:has(#pt-oven:checked) #plan-recipe,#v-plan:has(#pt-recipe:checked) #plan-oven{display:none}
+#plan-oven .meta{margin-top:0}
+#plan-recipe{margin-bottom:16px}
+#plan-recipe .meta{margin:0 0 12px}
+#plan-recipe .page{margin:0 0 16px}
+#recipe-retry{margin-top:12px}
+.page ol+h2{margin-top:32px}
+.slip{display:flex;align-items:center;gap:10px;width:100%;height:52px;margin:6px 0;padding:0 8px 0 12px;border:1px solid #D8CBA9;border-radius:6px;background:var(--card);
+  line-height:1.2;text-align:left;box-shadow:inset 0 1px 0 #fff,0 1px 2px rgba(var(--shade),.25)}
+.slip:active{background:#F6F0DD}
+.slip b{flex:none;font:700 25px/1 var(--f-display)}
+.slip b+span{flex:1;min-width:0;font-weight:700;font-size:15.5px}
+
 /* ===== Mockup only: inline brand mark, and a simulated home-indicator inset (&safe=1); the status bar is outside the page ===== */
 .brand svg{width:30px;height:30px}  /* the app's brand is now oven-96.png; the mockup keeps an inline drawing to stay self-contained */
 html.safe .tabs{padding-bottom:38px}
@@ -357,13 +372,41 @@ html.safe .sheet{padding-bottom:48px}
     <div class="pad book" style="margin-top:16px"><ul id="index-list"></ul></div>
   </section>
 
-  <!-- PLAN with start button -->
-  <section data-s="plan" data-back="Recetario" data-tab="recipes" hidden>
-    <h1 class="title">Pollo al horno con papas</h1>
-    <div class="meta sub"><p>Calculé 1 pollo de 1,5 kg trozado y 500 g de papas.</p><p class="sum">2 pasos, 58 min de horno más 10 de precalentado.</p></div>
-    <div class="cached"><span class="pill">Con tu receta</span><button class="btn" type="button">Ver receta</button></div>
-    <button class="btn btn-main btn-wide" id="cook-start" type="button">Empezar cocción</button>
-    <div data-step='{"program":"P01","purpose":"Cocción","temp_c":200,"minutes":50,"position":"C","preheat_min":10,"accessory":"bandeja lisa","note":"Papas en gajos alrededor del pollo.","reminders":[{"at_min":25,"text":"Dalo vuelta"}]}' data-i="0" data-n="2"></div>
+  <!-- PLAN with its two tabs: filled by JS from PLAN. The radios switch the panels with CSS only. -->
+  <section id="v-plan" hidden>
+    <h1 class="title" id="plan-dish"></h1>
+    <div class="seg" id="plan-tabs" role="radiogroup" aria-label="Qué ver">
+      <input class="sr" type="radio" name="pt" id="pt-oven" checked><label for="pt-oven">En el horno</label>
+      <input class="sr" type="radio" name="pt" id="pt-recipe"><label for="pt-recipe">Receta</label>
+    </div>
+    <div id="plan-oven">
+      <div class="meta sub" id="plan-meta"></div>
+      <button class="btn btn-main btn-wide" id="cook-start" type="button">Empezar cocción</button>
+      <div id="plan-steps"></div>
+      <aside class="pad tip" id="plan-tip"><h3>Consejo</h3><p id="plan-tip-text"></p></aside>
+    </div>
+    <div id="plan-recipe">
+      <div class="ficha wait" id="recipe-wait" role="status" hidden>
+        <h2>Armando la receta</h2>
+        <span class="sr">Armando la receta. Tarda unos segundos.</span>
+        <div class="rot" aria-hidden="true"><span>Calculando las cantidades…</span><span>Ordenando los pasos…</span><span>Acomodándola al plan del horno…</span><span>Ya casi…</span></div>
+      </div>
+      <p class="err" id="recipe-err" role="alert" hidden></p>
+      <button class="btn btn-wide" type="button" id="recipe-retry" hidden>Reintentar</button>
+      <div class="meta sub" id="recipe-meta" hidden></div>
+      <article class="pad ruled page" id="recipe-page" hidden></article>
+      <button class="btn btn-wide" type="button" id="recipe-save" hidden>Guardar en Recetario</button>
+    </div>
+    <div id="plan-own">
+      <section class="pad ruled note">
+        <h3>Nota</h3>
+        <p class="sub">Todavía sin nota. Anotá cómo salió, para la próxima.</p>
+        <div class="acts"><button class="btn" type="button">Agregar nota</button></div>
+      </section>
+      <button class="btn btn-wide" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-star"/></svg><span>Guardar en favoritos</span></button>
+      <button class="quiet" type="button" id="again" hidden>¿No te convence? Pedir otra sugerencia</button>
+      <button class="quiet" type="button">Borrar del cuaderno</button>
+    </div>
   </section>
 
   <!-- TIMER: filled by JS from COOK -->
@@ -631,11 +674,9 @@ function oven(step) {
   return svg;
 }
 
-function fact(label, value, small) {
+function fact(label, value) {
   const d = h('div');
-  const dd = h('dd', '', value);
-  if (small) dd.append(h('small', '', small));
-  d.append(h('dt', '', label), dd);
+  d.append(h('dt', '', label), h('dd', '', value));
   return d;
 }
 
@@ -652,13 +693,12 @@ function stepCard(s, i, total) {
   left.append(h('p', 'code', String(s.program ?? '?')), h('p', 'pname', prog ? prog[0] : 'Este programa no figura en el horno'));
   top.append(left, oven(s));
 
-  const lv = LEVELS[s.position];
   const facts = h('dl', 'facts');
-  facts.append(fact('Temperatura', s.temp_c + ' °C'), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?'), lv && lv[1]));
+  facts.append(fact('Temperatura', s.temp_c + ' °C'), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
 
   const how = h('ul', 'how');
-  how.append(h('li', '', s.preheat_min > 0 ? 'Precalentá ' + s.preheat_min + ' min antes de meter la comida.' : 'Sin precalentar.'));
-  if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : 'Usá: ' + s.accessory));
+  how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
+  if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : s.accessory));
   if (s.note) how.append(h('li', '', s.note));
 
   card.append(head, top, facts, how);
@@ -679,8 +719,39 @@ const COOK = {
   'cook-paused': { what: 'En pausa', clock: '24:10', idle: 1, next: ['Los avisos también están en pausa'], go: 'Seguir', main: 1, step: S1, burn: 1 },
   'cook-done':   { what: 'Se cumplió el tiempo', clock: 'Listo', word: 1, next: ['Ya se puede sacar del horno'], go: 'Anotar cómo salió', main: 1, tip: 1, done: 1 },
 };
+// Plan tabs. A recipe made by the assistant has {qty, unit, item} ingredients and {text, oven} steps; one from the Recetario has plain lines.
+const POLLO = { dish: 'Pollo al horno con papas', quantity: 'para 4', assumption: 'Calculé 1 pollo de 1,5 kg trozado y 500 g de papas.',
+  sum: '2 pasos, 58 min de horno más 10 de precalentado.', steps: [S1, S2], tip: 'Secá bien la piel con papel antes de condimentar: así queda crocante.' };
+const R_POLLO = { servings: '4 porciones', ingredients: [
+    { qty: '1', unit: '', item: 'pollo de 1,5 kg, trozado' }, { qty: '500', unit: 'g', item: 'papas' }, { qty: '4', unit: 'dientes', item: 'ajo' },
+    { qty: '3', unit: 'cdas', item: 'aceite de oliva' }, { qty: '1', unit: '', item: 'limón' }, { qty: '1', unit: 'cdita', item: 'pimentón' }, { qty: '', unit: '', item: 'Sal y pimienta' }],
+  steps: [
+    { text: 'Prendé el horno así va calentando.', oven: null }, { text: 'Cortá las papas en gajos, sin pelar.', oven: null },
+    { text: 'Mezclá el aceite, el ajo picado, el pimentón, el jugo del limón, sal y pimienta.', oven: null },
+    { text: 'Untá el pollo y las papas con esa mezcla.', oven: null },
+    { text: 'Al horno en la bandeja lisa, con las papas alrededor.', oven: 0 },
+    { text: 'Cambiá el programa para dorar la piel.', oven: 1 }, { text: 'Dejalo reposar 5 min antes de servir.', oven: null }] };
+const EMPANADAS = { dish: 'Empanadas de atún', assumption: 'Calculé 12 empanadas en una bandeja.', from: ['Con tu receta'], sum: '1 paso, 20 min de horno más 15 de precalentado.',
+  steps: [{ program: 'P01', purpose: 'Cocción', temp_c: 200, minutes: 20, position: 'C', preheat_min: 15, accessory: 'bandeja lisa', note: '', reminders: [{ at_min: 12, text: 'Rotá la bandeja' }] }],
+  tip: 'Pinchalas con un tenedor antes de hornear para que no se inflen.' };
+const R_EMPANADAS = { servings: '12 empanadas', mine: 1,
+  ingredients: ['12 tapas para horno', '2 latas de atún al natural', '1 cebolla grande', '1/2 morrón rojo', '2 huevos duros', 'Aceitunas verdes, sal y pimentón'],
+  steps: ['Rehogá la cebolla y el morrón picados hasta que estén tiernos.', 'Mezclá con el atún escurrido, los huevos duros picados y las aceitunas.', 'Rellená las tapas, cerrá con repulgue y pintá con huevo.', 'Al horno hasta que estén doradas.'] };
+const RUSA = { dish: 'Ensalada rusa', quantity: 'para 6', steps: [], tip: 'Se hace en la hornalla: hervís las papas y las zanahorias.' };
+const R_RUSA = { servings: '6 porciones', ingredients: [
+    { qty: '1', unit: 'kg', item: 'papas' }, { qty: '3', unit: '', item: 'zanahorias' }, { qty: '1', unit: 'lata', item: 'arvejas' }, { qty: '200', unit: 'g', item: 'mayonesa' }, { qty: '', unit: '', item: 'Sal' }],
+  steps: [{ text: 'Herví las papas y las zanahorias en cubos hasta que estén tiernas.', oven: null }, { text: 'Escurrí y dejá enfriar.', oven: null },
+    { text: 'Mezclá con las arvejas y la mayonesa. Salá a gusto.', oven: null }, { text: 'A la heladera hasta servir.', oven: null }] };
+const PLAN = {
+  'plan-oven':           { plan: POLLO, recipe: R_POLLO },
+  'plan-recipe':         { plan: POLLO, recipe: R_POLLO, tab: 1 },
+  'plan-recipe-loading': { plan: { ...POLLO, from: ['De tu cuaderno'] }, tab: 1, wait: 1, back: 'Cuaderno', lit: 'book', again: 1 },
+  'plan-recipe-error':   { plan: POLLO, tab: 1, err: 'No pude armar la receta. Probá de nuevo.' },
+  'plan-recipe-saved':   { plan: EMPANADAS, recipe: R_EMPANADAS, tab: 1, back: 'Recetario', lit: 'recipes' },
+  'plan-recipe-cold':    { plan: RUSA, recipe: R_RUSA, tab: 1 },
+};
 const q = new URLSearchParams(location.search);
-const s = q.get('s');
+const s = q.get('s') === 'plan' ? 'plan-oven' : q.get('s');  // the old "plan" state is now plan-oven
 if (q.has('safe')) document.documentElement.classList.add('safe');
 
 function withReminders(card, step) {
@@ -717,9 +788,76 @@ function paintCook(c) {
   $('cook-nopush').hidden = !!c.done;
 }
 
+// The oven setting, quoted from the plan step itself: the recipe text never carries these numbers. A label, so tapping it flips the tab without JS.
+function slip(st) {
+  // A button, not a <label for="pt-oven">: a label would add every slip to the first tab's accessible name.
+  const b = h('button', 'slip'), go = h('span', 'go', '›');
+  b.type = 'button';
+  go.setAttribute('aria-hidden', 'true');
+  b.append(h('b', '', String(st.program)), h('span', '', st.temp_c + ' °C, ' + st.minutes + ' min, nivel ' + st.position), h('span', 'sr', 'Ver en el horno'), go);
+  return b;
+}
+function recipePage(page, r, steps) {
+  page.replaceChildren();
+  if (r.ingredients.length) {
+    const ul = h('ul');
+    for (const g of r.ingredients) {
+      const li = h('li'), amount = typeof g === 'string' ? '' : [g.qty, g.unit].filter(Boolean).join(' ');
+      if (amount) li.append(h('b', '', amount), ' ');
+      li.append(typeof g === 'string' ? g : g.item);
+      ul.append(li);
+    }
+    page.append(h('h2', '', 'Ingredientes'), ul);
+  }
+  const used = new Set(), ol = h('ol');
+  for (const st of r.steps) {
+    const li = h('li', '', typeof st === 'string' ? st : st.text);
+    if (steps[st.oven]) { li.append(slip(steps[st.oven])); used.add(st.oven); }
+    ol.append(li);
+  }
+  if (r.steps.length) page.append(h('h2', '', 'Pasos'), ol);
+  // Plan steps no recipe step points to (always the case for a Recetario recipe) close the page.
+  const rest = steps.filter((_, i) => !used.has(i));
+  if (rest.length) {
+    const list = h(rest.length > 1 ? 'ol' : 'ul');
+    for (const st of rest) { const li = h('li', '', st.purpose || 'Cocción'); li.append(slip(st)); list.append(li); }
+    page.append(h('h2', '', 'En el horno'), list);
+  }
+}
+$('recipe-page').addEventListener('click', (e) => { if (e.target.closest('.slip')) { $('pt-oven').checked = true; $('pt-oven').focus(); scrollTo(0, 0); } });
+$('plan-tabs').addEventListener('change', () => scrollTo(0, 0));
+function paintPlan(p) {
+  const plan = p.plan, steps = plan.steps, r = p.recipe;
+  $('plan-dish').textContent = plan.dish;
+  if (plan.quantity) $('plan-meta').append(h('p', '', 'Cantidad: ' + plan.quantity));
+  if (plan.assumption) $('plan-meta').append(h('p', '', plan.assumption));
+  for (const f of plan.from || []) $('plan-meta').append(h('p', 'from', f));
+  if (plan.sum) $('plan-meta').append(h('p', 'sum', plan.sum));
+  $('cook-start').hidden = !steps.length;
+  steps.forEach((st, i) => $('plan-steps').append(withReminders(stepCard(st, i, steps.length), st)));
+  if (!steps.length) {
+    const cold = h('article', 'ficha cold');
+    cold.append(oven(null), h('h3', '', 'Para esto no hace falta horno'), h('p', '', plan.tip));
+    $('plan-steps').append(cold);
+  }
+  $('plan-tip').hidden = !steps.length;
+  $('plan-tip-text').textContent = plan.tip;
+  $('again').hidden = !p.again;
+  $('pt-recipe').checked = !!p.tab;
+  $('recipe-wait').hidden = !p.wait;
+  $('recipe-err').hidden = $('recipe-retry').hidden = !p.err;
+  $('recipe-err').textContent = p.err || '';
+  if (!r || p.wait || p.err) return;
+  $('recipe-meta').hidden = $('recipe-page').hidden = $('recipe-save').hidden = false;
+  if (r.servings) $('recipe-meta').append(h('p', '', 'Rinde ' + r.servings + '.'));
+  if (r.mine) $('recipe-meta').append(h('p', 'from', 'De tu recetario'));
+  $('recipe-save').textContent = r.mine ? 'Ver en Recetario' : 'Guardar en Recetario';
+  recipePage($('recipe-page'), r, steps);
+}
+
 const sections = [...document.querySelectorAll('main > section[data-s]')];
 const sheets = [...document.querySelectorAll('dialog[data-s]')];
-const names = ['home-plain', ...sections.map((x) => x.dataset.s), ...Object.keys(COOK), ...sheets.map((x) => x.dataset.s)];
+const names = ['home-plain', ...Object.keys(PLAN), ...sections.map((x) => x.dataset.s), ...Object.keys(COOK), ...sheets.map((x) => x.dataset.s)];
 let view = sections.find((x) => x.dataset.s === s);
 if (s === 'home-plain') {  // Cocinar on a normal day: no cooking running, no recipe chip
   view = sections.find((x) => x.dataset.s === 'home');
@@ -728,6 +866,7 @@ if (s === 'home-plain') {  // Cocinar on a normal day: no cooking running, no re
 }
 const sheet = sheets.find((x) => x.dataset.s === s);
 if (COOK[s]) { view = $('v-cook'); paintCook(COOK[s]); }
+if (PLAN[s]) { view = $('v-plan'); view.dataset.back = PLAN[s].back || 'Cocinar'; view.dataset.tab = PLAN[s].lit || 'home'; paintPlan(PLAN[s]); }
 if (sheet) view = sections.find((x) => x.dataset.s === 'home');
 if (!view) {
   view = $('index');
