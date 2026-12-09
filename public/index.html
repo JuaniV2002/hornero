@@ -119,8 +119,6 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 
 /* Plan */
 .meta{margin:8px 0 18px;display:grid;gap:4px}
-.cached{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-4px 0 16px}
-.cached .btn{min-height:44px;padding:0 14px;font-size:15px}
 .quiet{display:block;min-height:44px;margin:14px auto 0;padding:0 14px;border:0;background:none;color:var(--ink-2);font:inherit;font-size:15px;text-decoration:underline}
 .meta .sum{color:var(--ink);font-weight:700}
 .step{margin-bottom:16px}
@@ -135,8 +133,10 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .facts div+div{border-left:1px solid #DDD2B4;box-shadow:inset 1px 0 0 #fff}
 .facts dt{font-size:13.5px;color:var(--ink-2)}
 .facts dd{font:700 23px/1.25 var(--f-display)}
-.facts small{display:block;font:400 12.5px/1.2 var(--f-ui);color:var(--ink-2)}
 .how{margin-top:12px;display:grid;gap:4px;font-size:16px}
+.how li{position:relative;padding-left:16px}
+.how li::before{content:"";position:absolute;left:2px;top:.6em;width:6px;height:6px;border-radius:50%;background:var(--margin)}
+.meta .from{font-size:14px;font-style:italic}
 .tip{margin:4px 0 16px;font-size:16.5px}
 .tip h3,.note h3{font:700 18px/30px var(--f-display)}
 .note{--lh:30px;--ry:15px;margin-bottom:16px}
@@ -283,10 +283,6 @@ li:last-child>.row{border-bottom:0}
   <section id="v-plan" hidden>
     <h1 class="title" id="plan-dish" tabindex="-1"></h1>
     <div class="meta sub" id="plan-meta"></div>
-    <div class="cached" id="plan-cached" hidden>
-      <span class="pill">De tu cuaderno</span>
-      <button class="btn" type="button" id="again">Preguntar de nuevo</button>
-    </div>
     <div id="plan-steps"></div>
     <aside class="pad tip" id="plan-tip">
       <h3>Consejo</h3>
@@ -310,6 +306,7 @@ li:last-child>.row{border-bottom:0}
       <button class="btn btn-wide" type="button" id="fav" aria-pressed="false">
         <svg aria-hidden="true"><use href="#i-star"/></svg><span id="fav-txt">Guardar en favoritos</span>
       </button>
+      <button class="quiet" type="button" id="again" hidden>¿No te convence? Pedir otra sugerencia</button>
       <button class="quiet" type="button" id="del">Borrar del cuaderno</button>
     </div>
   </section>
@@ -397,12 +394,12 @@ const PROGRAMS = {
   P14: ['Descongelar', 'f'],
 };
 const EL = { t: '.el-top', T: '.el-top2', b: '.el-bot', r: '.el-ring', f: '.fan' };
-const LEVELS = { A: [38, 'el de más arriba'], B: [52, 'segundo desde arriba'], C: [66, 'tercero desde arriba'], D: [80, 'el de más abajo'] };
+const LEVELS = { A: 38, B: 52, C: 66, D: 80 }; // y of the load in the oven drawing
 const ACC = {
-  'bandeja lisa': ['tray', 'Usá la bandeja lisa.'],
-  'bandeja acanalada': ['tray', 'Usá la bandeja acanalada.'],
-  'rejilla': ['grid', 'Apoyalo directo sobre la rejilla.'],
-  'spiedo': ['spit', 'Armá el spiedo con la espada y su soporte.'],
+  'bandeja lisa': ['tray', 'Bandeja lisa'],
+  'bandeja acanalada': ['tray', 'Bandeja acanalada'],
+  'rejilla': ['grid', 'Directo sobre la rejilla'],
+  'spiedo': ['spit', 'Spiedo con la espada y su soporte'],
 };
 const KEY = 'hornero_code';
 const CACHE = 'hornero_history'; // last history, so the notebook paints before the network answers
@@ -508,21 +505,19 @@ function oven(step) {
   const prog = PROGRAMS[step.program];
   for (const k of prog ? prog[1] : '') svg.querySelector(EL[k]).classList.add('on');
   const lv = LEVELS[step.position];
-  if (lv) {
+  if (lv != null) {
     svg.classList.add('has-lv');
-    svg.querySelector('.load').setAttribute('transform', 'translate(0 ' + lv[0] + ')');
-    svg.querySelector('.dot').setAttribute('transform', 'translate(0 ' + lv[0] + ')');
+    svg.querySelector('.load').setAttribute('transform', 'translate(0 ' + lv + ')');
+    svg.querySelector('.dot').setAttribute('transform', 'translate(0 ' + lv + ')');
     svg.querySelector('[data-lv="' + step.position + '"]').classList.add('on');
     svg.dataset.acc = (ACC[step.accessory] || ACC['bandeja lisa'])[0];
   }
   return svg;
 }
 
-function fact(label, value, small) {
+function fact(label, value) {
   const d = h('div');
-  const dd = h('dd', '', value);
-  if (small) dd.append(h('small', '', small));
-  d.append(h('dt', '', label), dd);
+  d.append(h('dt', '', label), h('dd', '', value));
   return d;
 }
 
@@ -539,13 +534,12 @@ function stepCard(s, i, total) {
   left.append(h('p', 'code', String(s.program ?? '?')), h('p', 'pname', prog ? prog[0] : 'Este programa no figura en el horno'));
   top.append(left, oven(s));
 
-  const lv = LEVELS[s.position];
   const facts = h('dl', 'facts');
-  facts.append(fact('Temperatura', s.temp_c + ' °C'), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?'), lv && lv[1]));
+  facts.append(fact('Temperatura', s.temp_c + ' °C'), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
 
   const how = h('ul', 'how');
-  how.append(h('li', '', s.preheat_min > 0 ? 'Precalentá ' + s.preheat_min + ' min antes de meter la comida.' : 'Sin precalentar.'));
-  if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : 'Usá: ' + s.accessory));
+  how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
+  if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : s.accessory));
   if (s.note) how.append(h('li', '', s.note));
 
   card.append(head, top, facts, how);
@@ -570,6 +564,8 @@ function openPlan(row, origin, cached) {
   meta.replaceChildren();
   if (row.quantity) meta.append(h('p', '', 'Cantidad: ' + row.quantity));
   if (plan.assumption) meta.append(h('p', '', plan.assumption));
+  const saved = cached || origin === 'book';
+  if (saved) meta.append(h('p', 'from', 'De tu cuaderno'));
   if (steps.length) meta.append(h('p', 'sum', summary(steps)));
 
   const box = $('plan-steps');
@@ -584,7 +580,7 @@ function openPlan(row, origin, cached) {
   $('plan-tip').hidden = !steps.length || !plan.tip;
   $('plan-tip-text').textContent = plan.tip || '';
 
-  $('plan-cached').hidden = !cached && origin !== 'book'; // "Preguntar de nuevo" for any saved plan
+  $('again').hidden = !saved; // asks the assistant again and replaces this saved plan
   // a saved note is the first thing to read before cooking it again
   if (row.note) box.before($('note-sec')); else $('plan-own').prepend($('note-sec'));
   $('plan-own').hidden = row.id == null;

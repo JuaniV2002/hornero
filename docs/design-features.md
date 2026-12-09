@@ -85,7 +85,7 @@ There is one oven, so there is one cooking at a time, shared by both phones. The
 
 ### 3.1 Plan screen
 
-Add under `#plan-meta` (after `#plan-cached` when that is visible), before `#plan-steps`:
+Add under `#plan-meta`, before `#plan-steps`:
 
 ```html
 <button class="btn btn-main btn-wide" id="cook-start" type="button">Empezar cocción</button>
@@ -391,7 +391,7 @@ Two plain textareas, one item per line. No per-item editor: pasting, fixing and 
 The recipe is one ruled page of the pad. Text sits on the 32px rules; step numbers are written in the margin column, left of the red line, like a notebook.
 
 - "Cocinar esta" goes to Cocinar with the existing waiting card (dish = recipe title, quantity = "Rinde") and then to the plan, exactly like asking by hand but sending the recipe. The plan lands in the Cuaderno as usual.
-- A plan made from a recipe shows, above the steps, a `.cached`-style row: `<span class="pill">Con tu receta</span>` and a `.btn` `Ver receta`.
+- A plan made from a recipe shows `Con tu receta` as a small italic line in `#plan-meta` (same as `De tu cuaderno`), and a `.quiet` `Ver receta` link at the bottom next to the re-ask link.
 - "Borrar del recetario": `confirm('¿Borrar Empanadas de atún del recetario?')`, then back to the list with the toast `Borrada del recetario`. Plans already in the Cuaderno stay.
 - Recipe no longer exists (deleted on the other phone): back to the list with the toast `Esa receta ya no está en el recetario`.
 
