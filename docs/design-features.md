@@ -567,6 +567,7 @@ Names are suggestions; the shapes are what the screens need.
 - Ideas for now: one object per day from the same daily job as the push, `{ day, slots: { manana, mediodia, tarde, noche } }`, each slot 3 or 4 items `{ dish, id or null }`, where `id` is the Cuaderno row of a saved dish and `dish` is up to 32 characters. One model call per day fills all four slots and the day's idea, mixing dishes from "Recetas" and new ones and skipping what was suggested or cooked in the last days. All hours in this spec are Argentina time (UTC-3, no daylight saving): the job runs before 6:00 in Argentina, which is before 9:00 UTC in the Worker cron, and `day` is the Argentine date of the 6:00 that opens it. The push goes out later, at the chosen hour. The phone picks the slot with its own clock. Cached in localStorage next to the history.
 - Per phone: push subscription, daily switch. Per house: daily hour.
 - Recipe written by the assistant for a plan: `POST /api/history/:id/recipe`. Shape and rules are in 11.8.
+- One paid run per row's recipe: the run claims the row (`history.recipe_claimed_at`) and finishes in `ctx.waitUntil` if the phone goes away; another ask for the row waits for it, takes over a claim from a run that died (stale after 130 s), and the app asks again by itself when it comes back from the background after a failed ask.
 - Launch routing: `?v=cook` and `?v=today`, read once after the gate. No personal data goes in the URL.
 
 ## 9. Notes for the builder

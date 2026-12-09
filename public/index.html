@@ -606,7 +606,8 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
       signal: ctl.signal,
     });
   } catch {
-    throw new Error(ctl.signal.aborted ? 'Tardó demasiado. Probá de nuevo.' : 'No hay conexión. Revisá el wifi y probá de nuevo.');
+    // net: the request never got an answer (dropped or given up), unlike an error the server sent
+    throw Object.assign(new Error(ctl.signal.aborted ? 'Tardó demasiado. Probá de nuevo.' : 'No hay conexión. Revisá el wifi y probá de nuevo.'), { net: true });
   } finally {
     clearTimeout(timer);
   }
@@ -806,6 +807,10 @@ function getRecipe(row) {
     if (recipeReq.get(id) !== req) return;
     if (e instanceof AuthError) { recipeReq.delete(id); return; } // the gate is up; painting would ask again
     req.err = e.message; // shown only when the tab is open
+    req.net = !!e.net;
+    // Dropped while the app slept, failing only now that it is back: ask again (a run the server kept going answers it).
+    // An error the server sent waits for "Reintentar": asking again by itself could pay for another run.
+    if (req.slept && req.net && !document.hidden) { getRecipe(row); return; }
     paintRecipe();
   });
 }
@@ -1620,7 +1625,11 @@ if (localStorage.getItem(KEY)) {
 }
 // Back from the background (or the back/forward cache): the slot and the day may have turned while the app slept.
 function resume() {
-  if (!document.hidden && !$('v-home').hidden) { paintIdeas(); freshToday(); }
+  if (document.hidden) { recipeReq.forEach((r) => (r.slept = true)); return; }
+  if (!$('v-home').hidden) { paintIdeas(); freshToday(); }
+  // The open row's recipe request was dropped while the app slept (iOS drops it): ask again, no tap needed.
+  const req = current && recipeReq.get(current.id);
+  if (req && req.err && req.net && !$('v-plan').hidden) getRecipe(current);
 }
 document.addEventListener('visibilitychange', resume);
 addEventListener('pageshow', (e) => { if (e.persisted) resume(); });

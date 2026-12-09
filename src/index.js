@@ -36,7 +36,7 @@ async function readBody(request) {
 }
 
 // Keys are internal (cache lookup only); the API never returns them.
-const toRow = ({ dish_key, quantity_key, ...r }) => ({
+const toRow = ({ dish_key, quantity_key, recipe_claimed_at, ...r }) => ({
   ...r,
   plan: JSON.parse(r.plan),
   favorite: r.favorite === 1,
@@ -82,7 +82,7 @@ async function askModel(env, makeClient, { system, content, schema, err, max_tok
   // the answer is the served model's text: the last run of text blocks (citations can split it). Without a schema
   // the model may wrap the JSON in prose: only the outermost braces are kept.
   const parse = (r, loose) => {
-    const blocks = r.content, last = blocks.findLastIndex((b) => b.type === "text");
+    const blocks = Array.isArray(r?.content) ? r.content : [], last =blocks.findLastIndex((b) => b.type === "text");
     let first = last;
     while (first > 0 && blocks[first - 1].type === "text") first--;
     let text = last < 0 ? "" : blocks.slice(first, last + 1).map((b) => b.text).join("");
@@ -218,10 +218,11 @@ async function suggest(request, env, makeClient) {
   const saved = JSON.stringify(plan);
   // A recipe the assistant wrote belongs to the old plan and goes; their own text stays (11.5).
   // The row can vanish while the model thinks (deleted from the other phone): then insert.
+  // A recipe run still asking for the old plan lets go of the row: the new plan's recipe is asked at once.
   const row =
     (prev &&
       (await env.DB.prepare(
-        "UPDATE history SET plan = ?, created_at = CURRENT_TIMESTAMP, recipe = CASE WHEN recipe_src = 'mine' THEN recipe END, recipe_src = CASE WHEN recipe_src = 'mine' THEN recipe_src END WHERE id = ? RETURNING id, favorite, note, recipe, recipe_src"
+        "UPDATE history SET plan = ?, created_at = CURRENT_TIMESTAMP, recipe_claimed_at = NULL, recipe = CASE WHEN recipe_src = 'mine' THEN recipe END, recipe_src = CASE WHEN recipe_src = 'mine' THEN recipe_src END WHERE id = ? RETURNING id, favorite, note, recipe, recipe_src"
       )
         .bind(saved, prev.id)
         .first())) ||
@@ -275,25 +276,71 @@ async function addRecipe(request, env, makeClient) {
 
 // The recipe the assistant writes for a row's plan (11.8). A row that has one, of either source, answers it
 // without a model call: the same request serves the first ask, "Reintentar" and the other phone.
-async function rowRecipe(env, makeClient, id) {
-  const row = await env.DB.prepare("SELECT dish, quantity, plan, recipe, recipe_src FROM history WHERE id = ?").bind(id).first();
+async function rowRecipe(env, makeClient, id, ctx) {
+  const row = await env.DB.prepare("SELECT recipe, recipe_src FROM history WHERE id = ?").bind(id).first();
   if (!row) return fail(404, "No existe esa entrada.");
   if (row.recipe) return json({ recipe: JSON.parse(row.recipe), recipe_src: row.recipe_src });
+  // A run that takes the row finishes and stores the recipe even if the phone goes away (the next ask then reads it).
+  const run = makeRecipe(env, makeClient, id);
+  ctx?.waitUntil(run.catch(() => {}));
+  return await run;
+}
 
+/* One paid run per row's recipe, like the idea of the day's claim: the run holds the row (recipe_claimed_at, ms) while
+   it asks, so "Reintentar" and the other phone wait for its recipe instead of paying again. ctx.waitUntil keeps a run
+   going only about 30 s after the phone drops the request (the app goes to the background): a usual run (about 16 s)
+   still stores its recipe; a longer one can be killed there and leaves its claim, taken over once stale. */
+const RECIPE_STALE = 130_000; // a claim with no recipe this old is from a run that died: a live run takes at most its search turn (70 s) plus the 50 s fallback call
+const RECIPE_WAIT = 120_000; // a phone waits for another run about as long as that run can take, and answers before the page gives up (130 s)
+const RECIPE_POLL = 5_000; // 1 query a poll (2 once the claim looks stale): about 26 for a full wait, half D1's per-invocation query cap (50)
+const RECIPE_TAKEOVER = 100_000; // a phone takes over a dead run only while a usual run still ends before the page gives up
+
+// Takes the row for this run: no recipe yet, and no claim or one from a run that died. Answers what the model needs.
+const claimRecipe = (env, id, now) =>
+  env.DB.prepare(
+    "UPDATE history SET recipe_claimed_at = ? WHERE id = ? AND recipe IS NULL AND (recipe_claimed_at IS NULL OR recipe_claimed_at < ?) RETURNING dish, quantity, plan"
+  )
+    .bind(now, id, now - RECIPE_STALE)
+    .first();
+
+async function makeRecipe(env, makeClient, id) {
   const err = "No pude armar la receta. Probá de nuevo.";
+  const start = Date.now();
+  let now, row, seen;
+  for (;;) {
+    now = Date.now();
+    // Asked first, then only once the claim read last has gone stale: a poll is one query.
+    if (now - start < RECIPE_TAKEOVER && (!seen || seen.recipe_claimed_at < now - RECIPE_STALE) && (row = await claimRecipe(env, id, now))) break;
+    seen = await env.DB.prepare("SELECT recipe, recipe_src, recipe_claimed_at FROM history WHERE id = ?").bind(id).first();
+    if (!seen) return fail(404, "No existe esa entrada.");
+    if (seen.recipe) return json({ recipe: JSON.parse(seen.recipe), recipe_src: seen.recipe_src });
+    // No claim left: the run it waited for failed and let go, and "Reintentar" asks again at once.
+    if (seen.recipe_claimed_at == null || Date.now() - start >= RECIPE_WAIT) return fail(502, err);
+    await new Promise((res) => setTimeout(res, RECIPE_POLL)); // another run is asking: wait for its recipe, or take over if it dies
+  }
+  // Every write after the claim is scoped to it: a run taken over as dead can no longer touch the row.
+  const mine = (sql, ...args) => env.DB.prepare(sql).bind(...args, id, now).first();
+
   const content = `Comida: ${row.dish}\nCantidad: ${row.quantity || "no especificada"}\nPlan del horno (JSON): ${row.plan}`;
   const valid = (o) => cleanRecipe(o, JSON.parse(row.plan), o.pages);
-  const out = await askModel(env, makeClient, { system: RECIPE_PROMPT, content, schema: RECIPE_SCHEMA, err, search: RECIPE_SEARCH, valid });
-  if (out instanceof Response) return out;
-  const recipe = cleanRecipe(out, JSON.parse(row.plan), out.pages);
-  if (!recipe) return fail(502, err);
-  // Stored only if the plan is still the one it was written for: a re-ask meanwhile makes it stale (11.5).
-  const saved = await env.DB.prepare(
-    "UPDATE history SET recipe = ?, recipe_src = 'sonnet' WHERE id = ? AND plan = ? AND recipe_src IS NOT 'mine' RETURNING id"
-  )
-    .bind(JSON.stringify(recipe), id, row.plan)
-    .first();
-  return saved ? json({ recipe, recipe_src: "sonnet" }) : fail(409, err);
+  let out, recipe, saved;
+  try {
+    out = await askModel(env, makeClient, { system: RECIPE_PROMPT, content, schema: RECIPE_SCHEMA, err, search: RECIPE_SEARCH, valid });
+    recipe = out instanceof Response ? null : cleanRecipe(out, JSON.parse(row.plan), out.pages);
+    // Stored only if the plan is still the one it was written for: a re-ask meanwhile makes it stale (11.5).
+    saved =
+      recipe &&
+      (await mine(
+        "UPDATE history SET recipe = ?, recipe_src = 'sonnet', recipe_claimed_at = NULL WHERE plan = ? AND recipe_src IS NOT 'mine' AND id = ? AND recipe_claimed_at = ? RETURNING id",
+        JSON.stringify(recipe),
+        row.plan
+      ));
+  } finally {
+    // Not stored (failed, stale, or threw): let go, so a phone waiting on this run answers the error and "Reintentar" asks again at once.
+    if (!saved) await mine("UPDATE history SET recipe_claimed_at = NULL WHERE id = ? AND recipe_claimed_at = ? RETURNING id");
+  }
+  if (saved) return json({ recipe, recipe_src: "sonnet" });
+  return out instanceof Response ? out : fail(recipe ? 409 : 502, err);
 }
 
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
@@ -601,7 +648,7 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
     if (pathname === "/api/today" && method === "GET") return await getToday(env, makeClient, ctx);
     if (pathname === "/api/today/save" && method === "POST") return await saveToday(request, env);
     const recipeMatch = pathname.match(/^\/api\/history\/(\d{1,15})\/recipe$/);
-    if (recipeMatch && method === "POST") return await rowRecipe(env, makeClient, Number(recipeMatch[1]));
+    if (recipeMatch && method === "POST") return await rowRecipe(env, makeClient, Number(recipeMatch[1]), ctx);
     const match = pathname.match(/^\/api\/history\/(\d{1,15})$/);
     if (match && method === "POST") return await updateHistory(request, env, Number(match[1]));
     if (match && method === "DELETE") return await deleteHistory(env, Number(match[1]));

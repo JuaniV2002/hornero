@@ -109,6 +109,7 @@ for (const [name, reply] of [
   ["refusal", { stop_reason: "refusal", content: [] }],
   ["max_tokens", { stop_reason: "max_tokens", content: [{ type: "text", text: '{"dish":' }] }],
   ["no text block", { stop_reason: "end_turn", content: [] }],
+  ["no content at all", { stop_reason: "end_turn" }],
 ]) {
   test(`suggest: ${name} -> 502, nothing saved`, async () => {
     const env = fakeEnv();
@@ -840,6 +841,223 @@ test("recipe: a 'mine' row answers its own recipe without a model call; one that
   const make = () => ({ beta: { messages: { create: async () => (env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'mine' WHERE id = 2").run(mineJson), ok(recipe())) } } });
   assert.equal((await handle(post("/api/history/2/recipe"), env, make)).status, 409);
   assert.equal(env.db.prepare("SELECT recipe FROM history WHERE id = 2").get().recipe, mineJson);
+});
+
+// --- One paid run per row's recipe: the claim (migration 0007) ---
+
+const tick = () => new Promise((r) => setImmediate(r));
+// A model call that answers when the test says so; `calls` counts them.
+function hangClient() {
+  const h = { calls: 0, releases: [] };
+  h.make = () => ({ beta: { messages: { create: () => (h.calls++, new Promise((r) => h.releases.push(r))) } } });
+  return h;
+}
+const claimOf = (env, id = 1) => env.db.prepare("SELECT recipe_claimed_at c FROM history WHERE id = ?").get(id).c;
+
+test("recipe: the run goes to ctx.waitUntil, so it stores the recipe after the phone goes away; a later ask reads it with no model call", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const kept = [], ctx = { waitUntil: (p) => kept.push(p) };
+  const ai = hangClient();
+  const gone = handle(post("/api/history/1/recipe"), env, ai.make, ctx); // the phone drops this one: nobody reads it
+  while (!ai.releases.length) await tick();
+  assert.equal(kept.length, 1);
+  ai.releases[0](ok(recipe()));
+  await kept[0];
+  assert.deepEqual(JSON.parse(env.db.prepare("SELECT recipe FROM history").get().recipe), unsourced(recipe()));
+  assert.equal(claimOf(env), null);
+  const res = await handle(post("/api/history/1/recipe"), env, ai.make, ctx);
+  assert.deepEqual(await res.json(), { recipe: unsourced(recipe()), recipe_src: "sonnet" });
+  assert.equal(ai.calls, 1);
+  assert.equal(kept.length, 1); // reading a stored recipe starts no run
+  await gone;
+});
+
+test("recipe: while a run asks, another ask for the row makes no model call: it polls and answers the stored recipe", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-12-10T12:00:00Z") });
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const ai = hangClient();
+  const first = handle(post("/api/history/1/recipe"), env, ai.make);
+  while (!ai.releases.length) await tick();
+  const second = handle(post("/api/history/1/recipe"), env, ai.make);
+  setTimeout(() => ai.releases[0](ok(recipe())), 30_000);
+  const res = await drive(t, second);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { recipe: unsourced(recipe()), recipe_src: "sonnet" });
+  assert.equal(ai.calls, 1);
+  assert.equal((await first).status, 200);
+});
+
+test("recipe: a phone waiting on a live run gives up at about 120 s with the 502, before the page's 130 s, well under D1's query cap", async (t) => {
+  const start = Date.parse("2026-12-10T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  const env = fakeEnv();
+  insert(env, "pollo");
+  env.db.prepare("UPDATE history SET recipe_claimed_at = ?").run(start); // held by a run that is still asking
+  let queries = 0;
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (sql) => (queries++, prepare(sql));
+  const ai = fakeClient(ok(recipe()));
+  const res = await drive(t, handle(post("/api/history/1/recipe"), env, ai.make));
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /receta/);
+  assert.equal(ai.calls.length, 0);
+  assert.ok(Date.now() - start >= 120_000 && Date.now() - start < 130_000, `${Date.now() - start} ms`);
+  assert.ok(queries <= 30, `${queries} queries`);
+  assert.equal(claimOf(env), start); // a waiter lets go of nothing
+});
+
+test("recipe: a run killed in the background leaves its claim; the next ask waits until it is stale (130 s) and takes over before the page gives up; a staler one at once", async (t) => {
+  const start = Date.parse("2026-12-10T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  const env = fakeEnv();
+  insert(env, "pollo");
+  insert(env, "pan"); // id 2
+  env.db.prepare("UPDATE history SET recipe_claimed_at = ? WHERE id = 1").run(start - 40_000); // back in the app 40 s later
+  const ai = fakeClient(ok(recipe()));
+  const res = await drive(t, handle(post("/api/history/1/recipe"), env, ai.make));
+  assert.equal(res.status, 200);
+  assert.equal(ai.calls.length, 1);
+  assert.ok(Date.now() - start >= 90_000 && Date.now() - start < 100_000, `${Date.now() - start} ms`);
+  assert.equal(claimOf(env), null);
+
+  env.db.prepare("UPDATE history SET recipe_claimed_at = ? WHERE id = 2").run(Date.now() - 130_001);
+  const now = Date.now();
+  assert.equal((await handle(post("/api/history/2/recipe"), env, ai.make)).status, 200);
+  assert.equal(ai.calls.length, 2);
+  assert.equal(Date.now(), now);
+});
+
+test("recipe: a failed run lets go of the row: a phone waiting on it gets the 502 then, not after 120 s, and 'Reintentar' asks again at once", async (t) => {
+  const start = Date.parse("2026-12-10T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  t.mock.method(console, "error", () => {});
+  const env = fakeEnv();
+  insert(env, "pollo");
+  let calls = 0;
+  // The search turn and its fallback both fail, 10 s each.
+  const boom = () => ({ beta: { messages: { create: async () => { calls++; await new Promise((r) => setTimeout(r, 10_000)); throw Object.assign(new Error("x"), { status: 529 }); } } } });
+  const first = handle(post("/api/history/1/recipe"), env, boom);
+  while (!calls) await tick();
+  const res = await drive(t, handle(post("/api/history/1/recipe"), env, boom));
+  assert.equal(res.status, 502);
+  assert.ok(Date.now() - start < 30_000, `${Date.now() - start} ms`);
+  assert.equal(calls, 2); // the first run's two; none from the waiter
+  assert.equal((await first).status, 502);
+  assert.equal(claimOf(env), null);
+  const ai = fakeClient(ok(recipe()));
+  assert.equal((await handle(post("/api/history/1/recipe"), env, ai.make)).status, 200);
+  assert.equal(ai.calls.length, 1);
+});
+
+test("recipe: a run taken over as dead that answers first neither stores nor lets go of the new run's claim; the new run's recipe is stored", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const ai = hangClient();
+  const first = handle(post("/api/history/1/recipe"), env, ai.make);
+  while (ai.releases.length < 1) await tick();
+  t.mock.timers.setTime(Date.now() + 130_001);
+  const second = handle(post("/api/history/1/recipe"), env, ai.make);
+  while (ai.releases.length < 2) await tick();
+  ai.releases[0](ok(recipe([{ text: "Al horno, la vieja.", oven: 0 }])));
+  assert.equal((await first).status, 409);
+  assert.equal(env.db.prepare("SELECT recipe FROM history").get().recipe, null);
+  assert.equal(claimOf(env), Date.now());
+  ai.releases[1](ok(recipe()));
+  assert.deepEqual((await (await second).json()).recipe, unsourced(recipe()));
+  assert.equal(claimOf(env), null);
+});
+
+test("recipe: a run that throws after its claim (here the store fails) still lets go of the row: the next ask calls the model at once", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const prepare = env.DB.prepare;
+  let broken = true;
+  env.DB.prepare = (sql) => {
+    const st = prepare(sql);
+    return broken && sql.startsWith("UPDATE history SET recipe = ?") ? { bind: () => ({ first: async () => { throw new Error("D1 down"); } }) } : st;
+  };
+  const ai = fakeClient(ok(recipe()));
+  assert.equal((await handle(post("/api/history/1/recipe"), env, ai.make)).status, 500);
+  assert.equal(claimOf(env), null);
+  broken = false;
+  assert.equal((await handle(post("/api/history/1/recipe"), env, ai.make)).status, 200);
+  assert.equal(ai.calls.length, 2);
+});
+
+test("recipe: a re-ask of the plan lets go of a recipe run for the old plan: the new plan's recipe is asked at once", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const ai = hangClient();
+  await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(plan())).make);
+  const old = handle(post("/api/history/1/recipe"), env, ai.make);
+  while (ai.releases.length < 1) await tick();
+  t.mock.timers.setTime(Date.now() + 1000); // claims are told apart by their ms
+  await handle(post("/api/suggest", { dish: "pollo", fresh: true }), env, fakeClient(ok(plan({ minutes: 70 }))).make);
+  const fresh = handle(post("/api/history/1/recipe"), env, ai.make);
+  while (ai.releases.length < 2) await tick(); // a model call at once, no wait
+  ai.releases[0](ok(recipe()));
+  assert.equal((await old).status, 409);
+  ai.releases[1](ok(recipe()));
+  assert.equal((await fresh).status, 200);
+  assert.equal(JSON.parse(env.db.prepare("SELECT plan FROM history").get().plan).steps[0].minutes, 70);
+  assert.ok(env.db.prepare("SELECT recipe FROM history").get().recipe);
+});
+
+// --- QA additions: claim edge probes ---
+
+test("recipe: a stored recipe is read with 1 query and no claim write", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'sonnet'").run(JSON.stringify(recipe()));
+  const sqls = [];
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (sql) => (sqls.push(sql), prepare(sql));
+  const ai = fakeClient(ok(recipe()));
+  assert.equal((await handle(post("/api/history/1/recipe"), env, ai.make)).status, 200);
+  assert.equal(sqls.length, 1, sqls.join(" | "));
+  assert.doesNotMatch(sqls[0], /UPDATE/);
+  assert.equal(ai.calls.length, 0);
+});
+
+test("recipe: model answers an unusable recipe -> 502, claim released, nothing stored", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const ai = fakeClient(ok({ servings: 1, ingredients: [], steps: [] }));
+  assert.equal((await handle(post("/api/history/1/recipe"), env, ai.make)).status, 502);
+  assert.equal(claimOf(env), null);
+  assert.equal(env.db.prepare("SELECT recipe FROM history").get().recipe, null);
+});
+
+test("recipe: a 'mine' recipe saved mid-run is kept and the run's claim is released", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const mineJson = JSON.stringify({ servings: "", ingredients: ["x"], steps: [] });
+  const make = () => ({ beta: { messages: { create: async () => (env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'mine'").run(mineJson), ok(recipe())) } } });
+  assert.equal((await handle(post("/api/history/1/recipe"), env, make)).status, 409);
+  assert.equal(claimOf(env), null);
+  const ai = fakeClient(ok(recipe()));
+  const out = await (await handle(post("/api/history/1/recipe"), env, ai.make)).json();
+  assert.equal(out.recipe_src, "mine");
+  assert.equal(ai.calls.length, 0);
+});
+
+test("recipe: row deleted while another phone polls -> that phone gets 404, no model call", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-12-10T12:00:00Z") });
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const ai = hangClient();
+  const first = handle(post("/api/history/1/recipe"), env, ai.make);
+  while (!ai.releases.length) await tick();
+  const second = handle(post("/api/history/1/recipe"), env, ai.make);
+  setTimeout(() => env.db.prepare("DELETE FROM history").run(), 12_000);
+  assert.equal((await drive(t, second)).status, 404);
+  assert.equal(ai.calls, 1);
+  ai.releases[0](ok(recipe()));
+  assert.equal((await first).status, 409);
 });
 
 test("history POST: same dish and servings twice -> two rows; both 'mine'", async () => {
