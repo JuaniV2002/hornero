@@ -1,0 +1,16 @@
+{
+  "name": "hornero",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public/",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hornero",
+      "database_id": "0cedb26b-33c0-442a-a284-cf743e8e14ba"
+    }
+  ]
+}
