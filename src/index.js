@@ -104,7 +104,7 @@ async function suggest(request, env, makeClient) {
   // `fresh: true` asks again and replaces the row on screen (`id`), keeping its id, favorite and note:
   // two rows can share dish and quantity (theirs and the assistant's), so the keys alone can pick the wrong one.
   const dishKey = key(dish), quantityKey = key(quantity);
-  // The id must still name this dish: a deleted newest id is reused by the next insert (no AUTOINCREMENT).
+  // The id must still name this dish: the other phone can rename the row, and a body must not rewrite another dish's row.
   const byId =
     body.fresh === true && body.id != null
       ? await env.DB.prepare("SELECT * FROM history WHERE id = ? AND dish_key = ? AND quantity_key = ?").bind(body.id, dishKey, quantityKey).first()

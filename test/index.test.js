@@ -686,19 +686,19 @@ test("history: unfavoriting a 'mine' row (spec 11.6: always saved)", async () =>
   assert.equal((await handle(post("/api/history/1", { favorite: true, note: "rica" }), env)).status, 200);
 });
 
-test("suggest: fresh by id only re-asks the row when dish and quantity still match it (SQLite reuses a deleted newest id)", async () => {
+test("suggest: fresh by id only re-asks the row when dish and quantity still match it; a deleted id is never reused", async () => {
   const env = fakeEnv();
   await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(plan())).make);
   await handle(post("/api/suggest", { dish: "pan" }), env, fakeClient(ok(plan())).make);
   await handle(req("/api/history/2", { method: "DELETE" }), env);
   const tarta = await (await handle(post("/api/suggest", { dish: "tarta" }), env, fakeClient(ok(plan({ temp_c: 180 }))).make)).json();
-  assert.equal(tarta.id, 2); // the id came back
-  // the phone still shows the old "pan" row 2 and asks again
+  assert.equal(tarta.id, 3); // AUTOINCREMENT (migration 0005): id 2 does not come back
+  // the phone still shows the old "pan" row 2 and asks again: a new row, tarta untouched
   const out = await (await handle(post("/api/suggest", { dish: "pan", fresh: true, id: 2 }), env, fakeClient(ok(plan({ temp_c: 220 }))).make)).json();
-  assert.notEqual(out.id, 2);
-  const row2 = env.db.prepare("SELECT dish, plan FROM history WHERE id = 2").get();
-  assert.equal(row2.dish, "tarta");
-  assert.equal(JSON.parse(row2.plan).steps[0].temp_c, 180);
+  assert.equal(out.id, 4);
+  const row3 = env.db.prepare("SELECT dish, plan FROM history WHERE id = 3").get();
+  assert.equal(row3.dish, "tarta");
+  assert.equal(JSON.parse(row3.plan).steps[0].temp_c, 180);
   // a body naming another dish never rewrites row 1
   const other = await (await handle(post("/api/suggest", { dish: "flan", fresh: true, id: 1 }), env, fakeClient(ok(plan({ temp_c: 150 }))).make)).json();
   assert.notEqual(other.id, 1);
@@ -1054,14 +1054,14 @@ test("today/save: two saves at once -> one row, both get it", async (t) => {
   assert.equal((await (await today(env)).json()).idea.row_id, 1);
 });
 
-test("BUG today: a saved idea whose row was deleted and its id reused by another favorite dish is not shown as saved", { todo: "src/index.js:399 and :430 trust row_id alone" }, async (t) => {
+test("today: a saved idea whose row was deleted is not shown as saved, and the next favorite never takes its id", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
   await today(env, fakeClient(ok(dayReply())).make);
   await handle(post("/api/today/save", { day: "2026-12-10" }), env); // row 1
   await handle(req("/api/history/1", { method: "DELETE" }), env);
-  insert(env, "Otra comida", { favorite: true }); // SQLite reuses id 1 (no AUTOINCREMENT)
-  assert.equal(env.db.prepare("SELECT id FROM history").get().id, 1);
+  insert(env, "Otra comida", { favorite: true });
+  assert.equal(env.db.prepare("SELECT id FROM history").get().id, 2); // AUTOINCREMENT (migration 0005): id 1 does not come back
   assert.equal((await (await today(env)).json()).idea.row_id, null);
   const saved = await (await handle(post("/api/today/save", { day: "2026-12-10" }), env)).json();
   assert.equal(saved.dish, "Empanadas de atún");
