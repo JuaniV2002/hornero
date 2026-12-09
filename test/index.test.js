@@ -17,6 +17,7 @@ function fakeEnv() {
     first: async () => st.get(...args) ?? null,
     all: async () => ({ results: st.all(...args) }),
     rows: () => st.all(...args),
+    run: async () => ({ success: true, meta: { changes: st.run(...args).changes } }),
   });
   // batch: one transaction, like D1's.
   const batch = async (list) => {

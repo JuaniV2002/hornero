@@ -1,5 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { SYSTEM_PROMPT, RESPONSE_SCHEMA, cleanPlan, RECIPE_PROMPT, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, DAILY_PROMPT, DAILY_SCHEMA } from "./oven.js";
+import { pushAll, vapidJwk, publicKey, unb64u } from "./push.js";
+import { ACTIONS } from "./cook.js";
+import { SYSTEM_PROMPT, RESPONSE_SCHEMA, TIME_MAX, cleanPlan, stepReminders, RECIPE_PROMPT, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, DAILY_PROMPT, DAILY_SCHEMA } from "./oven.js";
 
 const json = (data, status = 200) => Response.json(data, { status });
 const fail = (status, error) => json({ error }, status);
@@ -19,15 +21,15 @@ async function sameSecret(given, expected) {
 const BODY_MAX = 5_000_000; // a 1600 px JPEG in base64 is well under; anything bigger is not from the app
 
 // The JSON object sent, or a Response with the error.
-async function readBody(request) {
-  if (Number(request.headers.get("Content-Length")) > BODY_MAX) return fail(413, "El pedido es muy grande.");
+async function readBody(request, max = BODY_MAX) {
+  if (Number(request.headers.get("Content-Length")) > max) return fail(413, "El pedido es muy grande.");
   let text;
   try {
     text = await request.text();
   } catch {
     return fail(400, "Pedido inválido.");
   }
-  if (text.length > BODY_MAX) return fail(413, "El pedido es muy grande.");
+  if (text.length > max) return fail(413, "El pedido es muy grande.");
   try {
     const body = JSON.parse(text);
     if (body && typeof body === "object" && !Array.isArray(body)) return body;
@@ -615,11 +617,169 @@ export async function cron(scheduledTime, env, makeClient = makeAnthropic) {
     const made = await makeDay(env, makeClient, day, { timeout: 120_000, search: 120_000 });
     if (made instanceof Response) throw new Error("daily failed " + made.status); // shows as failed; a rerun hits the cooldown, no second call
     if (made !== true) return;
-    // Unit 3 sends the push here (title `Hoy: <dish>`, opens /?v=today), once the day is written.
   } catch (err) {
     console.error("daily error", err?.name);
     throw err; // the invocation shows as failed in the Cron Events log
   }
+}
+
+// Both crons (wrangler.jsonc triggers.crons) meet at 08:00 UTC, and the docs don't say whether that is one event or two: the
+// time picks the job, not controller.cron. 08:00 UTC makes the day (a second run finds it claimed); every other hour may push.
+export const scheduled = (scheduledTime, env, makeClient) =>
+  new Date(scheduledTime).getUTCHours() === 8 ? cron(scheduledTime, env, makeClient) : dailyPush(scheduledTime, env);
+
+// The idea-of-the-day push (6, 3.3), from the hourly trigger: once a day, from the house's hour on, to the phones with it on.
+const low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+const DAILY_HOUR = 9;
+const readHour = async (env) => {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE name = 'daily_hour'").first();
+  return row ? Number(row.value) : DAILY_HOUR;
+};
+
+export async function dailyPush(scheduledTime, env) {
+  if (!vapidJwk(env)) return;
+  const hour = (new Date(scheduledTime).getUTCHours() + 21) % 24; // Argentina is UTC-3 all year
+  // From the house's hour to 21:00, not only at it: a day made late (a phone after the 08:00 UTC run failed) or a missed
+  // trigger still gets its push that day.
+  if (hour > 21 || hour < (await readHour(env))) return;
+  const day = dayOf(scheduledTime);
+  const row = await readDay(env, day);
+  if (!row) return; // no idea yet: a later hour may have one
+  const { idea } = JSON.parse(row.data); // before the mark: a day that can't be read keeps its push unclaimed
+  // Only the run that marks the day sends: a second trigger in the same hour, a retry, or a later hour finds it marked.
+  const { meta } = await env.DB.prepare("UPDATE daily SET pushed_at = ? WHERE day = ? AND pushed_at IS NULL").bind(Date.now(), day).run();
+  if (!meta?.changes) return;
+  await pushAll(env, { title: `Hoy: ${low(idea.dish)}`, body: "Tocá para ver la receta y cómo hornearla.", url: "/?v=today", ttl: 4 * 3600 }, { daily: true });
+}
+
+// Avisos (4): the phone's push subscription and the settings. A phone is known by its endpoint.
+const PUSH_BODY_MAX = 4096;
+const PUSH_SUBS_MAX = 10;
+// The push services of the phones this app targets: the worker only ever POSTs to these.
+const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
+const b64Bytes = (v, n) => {
+  if (typeof v !== "string" || v.length > 100 || !/^[A-Za-z0-9_-]+=*$/.test(v)) return false;
+  try {
+    return unb64u(v.replace(/=+$/, "")).length === n;
+  } catch {
+    return false;
+  }
+};
+function validEndpoint(v) {
+  if (typeof v !== "string" || v.length > 1024) return false;
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" && !u.username && !u.password && !u.port && PUSH_HOSTS.some((h) => h.test(u.hostname));
+  } catch {
+    return false;
+  }
+}
+const subOf = (env, endpoint) => env.DB.prepare("SELECT daily FROM push_subs WHERE endpoint = ?").bind(endpoint).first();
+
+async function pushBody(request) {
+  const body = await readBody(request, PUSH_BODY_MAX);
+  if (body instanceof Response) return body;
+  if (!validEndpoint(body.endpoint)) return fail(400, "Pedido inválido.");
+  return body;
+}
+
+async function getPush(env) {
+  const jwk = vapidJwk(env);
+  return json({ key: jwk ? publicKey(jwk) : null, hour: await readHour(env) });
+}
+
+async function savePush(request, env) {
+  if (!vapidJwk(env)) return fail(503, "Los avisos no están configurados.");
+  const body = await pushBody(request);
+  if (body instanceof Response) return body;
+  const { p256dh, auth } = body.keys ?? {};
+  if (!b64Bytes(p256dh, 65) || unb64u(p256dh.replace(/=+$/, ""))[0] !== 4 || !b64Bytes(auth, 16)) return fail(400, "Pedido inválido.");
+  // A phone subscribing again keeps its daily switch. A new phone past PUSH_SUBS_MAX is refused (two people's phones fit
+  // many times over; a phone the push service forgot is removed on the next push).
+  const row = await env.DB.prepare(
+    "INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) SELECT ?, ?, ?, 1, ? " +
+      "WHERE (SELECT COUNT(*) FROM push_subs) < ? OR EXISTS (SELECT 1 FROM push_subs WHERE endpoint = ?) " +
+      "ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth RETURNING daily"
+  ).bind(body.endpoint, p256dh, auth, Date.now(), PUSH_SUBS_MAX, body.endpoint).first();
+  if (!row) return fail(409, "Ya hay demasiados teléfonos con avisos.");
+  return json({ daily: row.daily === 1, hour: await readHour(env) });
+}
+
+async function setPush(request, env) {
+  const body = await pushBody(request);
+  if (body instanceof Response) return body;
+  const { daily, hour } = body;
+  if (daily !== undefined && typeof daily !== "boolean") return fail(400, "Pedido inválido.");
+  if (hour !== undefined && !(Number.isInteger(hour) && hour >= 6 && hour <= 21)) return fail(400, "Pedido inválido.");
+  if (!(await subOf(env, body.endpoint))) return fail(404, "Este teléfono no tiene los avisos activados.");
+  if (daily !== undefined) await env.DB.prepare("UPDATE push_subs SET daily = ? WHERE endpoint = ?").bind(daily ? 1 : 0, body.endpoint).run();
+  if (hour !== undefined) {
+    await env.DB.prepare("INSERT INTO settings (name, value) VALUES ('daily_hour', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").bind(String(hour)).run();
+  }
+  const row = await subOf(env, body.endpoint);
+  return json({ daily: row.daily === 1, hour: await readHour(env) });
+}
+
+async function deletePush(request, env) {
+  const body = await pushBody(request);
+  if (body instanceof Response) return body;
+  await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(body.endpoint).run();
+  return json({ ok: true });
+}
+
+async function testPush(request, env) {
+  const body = await pushBody(request);
+  if (body instanceof Response) return body;
+  if (!(await subOf(env, body.endpoint))) return fail(404, "Este teléfono no tiene los avisos activados.");
+  const sent = await pushAll(env, { title: "Hornero", body: "Así suenan los avisos.", url: "/", ttl: 60 }, { endpoint: body.endpoint });
+  return sent ? json({ ok: true }) : fail(502, "No pude mandar el aviso. Probá de nuevo.");
+}
+
+// The cooking (3): one per house, in the Durable Object "Cook". Every answer carries the server's now for the phone's clock.
+const cookStub = (env) => env.COOK.getByName("house");
+const cookJson = (cook, status = 200, error) => json({ ...(error ? { error } : {}), cook: cook ?? null, now: Date.now() }, status);
+
+// The plan as the timer needs it: 1 to 4 steps with whole minutes. Stored plans are taken as they are otherwise (older rows can
+// carry an accessory the oven list no longer has).
+function cookPlan(plan) {
+  const steps = plan?.steps;
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 4) return null;
+  const ok = steps.every((s) => s && typeof s.program === "string" && Number.isInteger(s.minutes) && s.minutes >= 1 && s.minutes <= TIME_MAX);
+  return ok ? { ...plan, steps: steps.map((s) => ({ ...s, preheat_min: Number.isInteger(s.preheat_min) && s.preheat_min > 0 ? Math.min(s.preheat_min, 30) : 0, reminders: stepReminders(s) })) } : null;
+}
+
+async function startCook(request, env) {
+  const body = await readBody(request, PUSH_BODY_MAX);
+  if (body instanceof Response) return body;
+  const { id, day } = body;
+  let snap;
+  if (Number.isInteger(id) && id > 0 && id < 1e15) {
+    const row = await env.DB.prepare("SELECT dish, plan, recipe_src FROM history WHERE id = ?").bind(id).first();
+    if (!row) return fail(404, "No encontrado.");
+    const plan = JSON.parse(row.plan);
+    // the name the plan screen shows: their own recipe keeps their title, the rest the assistant's name for the dish
+    snap = { dish: (row.recipe_src === "mine" ? row.dish : plan?.dish || row.dish) || "Plato", plan, plan_id: id, day: null };
+  } else if (typeof day === "string" && /^\d{4}-\d\d-\d\d$/.test(day)) {
+    const row = await readDay(env, day);
+    if (!row) return fail(404, "No hay idea para ese día.");
+    const { idea } = JSON.parse(row.data);
+    snap = { dish: idea.dish, plan: idea.plan, plan_id: row.row_id ?? null, day };
+  } else return fail(400, "Pedido inválido.");
+  snap.plan = cookPlan(snap.plan);
+  if (!snap.plan) return fail(400, "Este plan no lleva horno.");
+  const { cook, busy } = await cookStub(env).start(snap);
+  // The same plan already cooking (a double tap, the other phone first) is no error: the phone opens its clock.
+  const same = (snap.plan_id !== null && cook.plan_id === snap.plan_id) || (snap.day !== null && cook.day === snap.day);
+  return busy && !same ? cookJson(cook, 409, "Ya hay una cocción en marcha.") : cookJson(cook);
+}
+
+async function actCook(request, env) {
+  const body = await readBody(request, PUSH_BODY_MAX);
+  if (body instanceof Response) return body;
+  const { action, step, started_at } = body;
+  if (!ACTIONS.includes(action) || !Number.isInteger(step) || step < 0 || step > 3) return fail(400, "Pedido inválido.");
+  if (started_at !== undefined && !(Number.isInteger(started_at) && started_at > 0)) return fail(400, "Pedido inválido.");
+  return cookJson(await cookStub(env).act(action, step, started_at ?? null));
 }
 
 // Workers Rate Limiting binding; none bound (tests, local dev without it) means no limit.
@@ -652,6 +812,17 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
     const match = pathname.match(/^\/api\/history\/(\d{1,15})$/);
     if (match && method === "POST") return await updateHistory(request, env, Number(match[1]));
     if (match && method === "DELETE") return await deleteHistory(env, Number(match[1]));
+    if (pathname === "/api/cook" && method === "GET") return cookJson(await cookStub(env).view());
+    if (pathname === "/api/cook" && method === "POST") return await startCook(request, env);
+    if (pathname === "/api/cook/act" && method === "POST") return await actCook(request, env);
+    if (pathname === "/api/push" && method === "GET") return await getPush(env);
+    if (pathname === "/api/push/sub" && method === "POST") return await savePush(request, env);
+    if (pathname === "/api/push/sub" && method === "DELETE") return await deletePush(request, env);
+    if (pathname === "/api/push/settings" && method === "POST") return await setPush(request, env);
+    if (pathname === "/api/push/test" && method === "POST") {
+      if (!(await allowed(env.MODEL_LIMIT, "push"))) return fail(429, TOO_MANY); // its own key: test pushes never cost a model call
+      return await testPush(request, env);
+    }
     return fail(404, "No encontrado.");
   } catch (err) {
     console.error("unhandled", err?.name); // the message can quote request data
@@ -661,5 +832,5 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
 
 export default {
   fetch: (request, env, ctx) => handle(request, env, makeAnthropic, ctx),
-  scheduled: (controller, env, ctx) => ctx.waitUntil(cron(controller.scheduledTime, env)),
+  scheduled: (controller, env, ctx) => ctx.waitUntil(scheduled(controller.scheduledTime, env)),
 };

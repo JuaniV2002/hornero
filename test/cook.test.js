@@ -1,0 +1,787 @@
+// Unit 3: cooking timer (src/cook.js), Web Push (src/push.js), their routes and the idea-of-the-day push (src/index.js).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { handle, dailyPush, scheduled } from "../src/index.js";
+import { begin, advance, apply, nextAlarm, withCooking, NUDGE_MS } from "../src/cook.js";
+import { encrypt, vapidAuth, publicKey, b64u, unb64u, pushAll } from "../src/push.js";
+import { cleanPlan, RESPONSE_SCHEMA } from "../src/oven.js";
+
+const CODE = "test-code";
+const MIN = 60_000;
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+
+// Same D1 stand-in as index.test.js, plus a Durable Object stand-in for COOK with a fake storage and alarm.
+function fakeEnv({ vapid } = {}) {
+  const db = new DatabaseSync(":memory:");
+  for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));
+  const stmt = (st, args = []) => ({
+    bind: (...a) => stmt(st, a),
+    first: async () => st.get(...args) ?? null,
+    all: async () => ({ results: st.all(...args) }),
+    run: async () => ({ success: true, meta: { changes: st.run(...args).changes } }),
+  });
+  const env = { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)) } };
+  if (vapid) env.VAPID_PRIVATE_KEY = JSON.stringify(vapid);
+  const cook = fakeCook(env);
+  env.cook = cook;
+  env.COOK = { getByName: (name) => (assert.equal(name, "house"), cook) };
+  return env;
+}
+
+// The object as the runtime would hold it: storage is a Map, the alarm one number. Pushes are recorded, not sent.
+function fakeCook(env, clock = { now: Date.parse("2026-12-10T21:00:00Z") }) {
+  const data = new Map();
+  const storage = {
+    alarm: null,
+    alarms: [],
+    get: async (k) => structuredClone(data.get(k)),
+    put: async (k, v) => void data.set(k, structuredClone(v)),
+    delete: async (k) => data.delete(k),
+    setAlarm: async (t) => { storage.alarm = t; storage.alarms.push(t); },
+    deleteAlarm: async () => { storage.alarm = null; },
+  };
+  const Cook = withCooking(class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } });
+  const obj = new (class extends Cook {
+    now() { return clock.now; }
+    async send(pushes) { this.sent.push(...pushes); }
+  })({ storage }, env);
+  obj.sent = [];
+  obj.clock = clock;
+  obj.storage = storage;
+  // Runs the alarm the way the runtime does: when it is due.
+  obj.ring = async () => { clock.now = storage.alarm; await obj.alarm(); };
+  return obj;
+}
+
+const req = (path, { method = "GET", body, code = CODE } = {}) =>
+  new Request(`http://x${path}`, {
+    method,
+    headers: code ? { "X-Hornero-Code": code } : {},
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+// Pollo al horno con papas: preheat 10, then P01 50 min with a flip at 25, then P07 8 min. Same as the ?demo plan.
+const twoSteps = () => ({
+  dish: "Pollo al horno con papas",
+  assumption: "",
+  steps: [
+    { program: "P01", purpose: "Cocción", temp_c: 200, minutes: 50, position: "B", preheat_min: 10, accessory: "bandeja lisa", note: "", reminders: [{ at_min: 25, text: "Dalo vuelta" }] },
+    { program: "P07", purpose: "Dorar", temp_c: 230, minutes: 8, position: "B", preheat_min: 5, accessory: "bandeja lisa", note: "" },
+  ],
+  tip: "Dejalo reposar 5 minutos.",
+});
+const snap = (plan = twoSteps()) => ({ dish: plan.dish, plan, plan_id: 7, day: null });
+
+// ---- state machine ----
+
+test("cook: a whole cooking, every push in order with the spec's words", () => {
+  const t0 = 1_000_000;
+  let c = begin(snap(), t0);
+  assert.equal(c.state, "preheat");
+  assert.equal(c.ends_at, t0 + 10 * MIN);
+  assert.equal(nextAlarm(c), t0 + 10 * MIN);
+  const all = [];
+  const at = (t) => { const r = advance(c, t); c = r.cook; all.push(...r.pushes.map((p) => [p.title, p.body, p.url])); };
+
+  at(t0 + 10 * MIN);
+  assert.equal(c.state, "wait_food");
+  assert.equal(nextAlarm(c), t0 + 10 * MIN + NUDGE_MS);
+  at(t0 + 13 * MIN); // nudge, once
+  at(t0 + 20 * MIN);
+  assert.equal(nextAlarm(c), null);
+  const go = t0 + 20 * MIN;
+  c = apply(c, "go", 0, go);
+  assert.equal(c.state, "run");
+  assert.equal(nextAlarm(c), go + 25 * MIN); // the flip first
+  at(go + 25 * MIN);
+  assert.equal(nextAlarm(c), go + 50 * MIN);
+  at(go + 50 * MIN);
+  assert.equal(c.state, "wait_change");
+  assert.equal(c.step, 1);
+  assert.equal(nextAlarm(c), go + 53 * MIN);
+  at(go + 53 * MIN);
+  c = apply(c, "go", 1, go + 55 * MIN);
+  assert.equal(nextAlarm(c), go + 63 * MIN); // no preheat on step 2, no reminder
+  at(go + 63 * MIN);
+  assert.equal(c.state, "done");
+  assert.equal(nextAlarm(c), null);
+  assert.deepEqual(all, [
+    ["Horno caliente", 'Meté la comida y tocá "Ya está en el horno".', "/?v=cook"],
+    ["¿Ya está en el horno?", "El reloj está esperando.", "/?v=cook"],
+    ["Dalo vuelta", "Pollo al horno con papas: quedan 25 min de este paso.", "/?v=cook"],
+    ["Cambiá el horno a P07", "230 °C, nivel B, 8 min. Tocá cuando lo cambies.", "/?v=cook"],
+    ["¿Ya cambiaste a P07?", "El reloj está esperando.", "/?v=cook"],
+    ["Listo: pollo al horno con papas", "Se cumplió el tiempo. Ya se puede sacar del horno.", "/?v=cook"],
+  ]);
+});
+
+test("cook: no preheat waits for the food at once; go during preheat starts the clock early", () => {
+  const plan = twoSteps();
+  plan.steps[0].preheat_min = 0;
+  const c = begin(snap(plan), 0);
+  assert.equal(c.state, "wait_food");
+  assert.equal(nextAlarm(c), NUDGE_MS);
+  const early = apply(begin(snap(), 0), "go", 0, 4 * MIN);
+  assert.equal(early.state, "run");
+  assert.equal(early.ends_at, 54 * MIN);
+});
+
+test("cook: pause freezes the clock and the reminders; resume shifts them", () => {
+  let c = apply(begin(snap(), 0), "go", 0, 0); // running, ends at 50, flip at 25
+  c = apply(c, "pause", 0, 10 * MIN);
+  assert.equal(c.state, "paused");
+  assert.equal(c.left_ms, 40 * MIN);
+  assert.equal(nextAlarm(c), null);
+  assert.deepEqual(advance(c, 100 * MIN).pushes, []); // nothing while paused
+  c = apply(c, "resume", 0, 30 * MIN);
+  assert.equal(c.state, "run");
+  assert.equal(c.ends_at, 70 * MIN);
+  assert.equal(nextAlarm(c), 45 * MIN); // the flip moved by the 20 paused minutes
+  // pause in preheat comes back to preheat
+  let p = apply(begin(snap(), 0), "pause", 0, 4 * MIN);
+  p = apply(p, "resume", 0, 9 * MIN);
+  assert.equal(p.state, "preheat");
+  assert.equal(p.ends_at, 15 * MIN);
+});
+
+test("cook: a stale or double tap changes nothing; cancel ends it from any state", () => {
+  let c = apply(begin(snap(), 0), "go", 0, 0);
+  c = advance(c, 50 * MIN).cook; // waiting for the change to P07, step 1
+  const again = apply(c, "go", 0, 51 * MIN); // the other phone's late "Ya está en el horno" for step 0
+  assert.deepEqual(again, c);
+  const changed = apply(c, "go", 1, 51 * MIN);
+  assert.deepEqual(apply(changed, "go", 1, 52 * MIN), changed); // second "Ya cambié el programa"
+  assert.deepEqual(apply(changed, "resume", 1, 52 * MIN), changed); // not paused
+  assert.deepEqual(apply(c, "pause", 1, 51 * MIN), c); // no pause while waiting
+  assert.equal(apply(changed, "cancel", 0, 52 * MIN), null);
+});
+
+test("cook: a late alarm sends what is due in order, and skips a reminder whose step is over", () => {
+  const c = apply(begin(snap(), 0), "go", 0, 0);
+  const { cook, pushes } = advance(c, 54 * MIN); // the object slept through the flip and the step end
+  assert.deepEqual(pushes.map((p) => p.title), ["Cambiá el horno a P07", "¿Ya cambiaste a P07?"]);
+  assert.equal(cook.state, "wait_change");
+  const one = advance(c, 26 * MIN);
+  assert.deepEqual(one.pushes.map((p) => p.title), ["Dalo vuelta"]);
+  assert.deepEqual(advance(one.cook, 27 * MIN).pushes, []); // sent once
+});
+
+test("cook object: alarms ring in order and each push goes out once, saved before it is sent", async () => {
+  const env = fakeEnv();
+  const o = env.cook;
+  const t0 = o.clock.now;
+  const { cook, busy } = await o.start(snap());
+  assert.equal(busy, false);
+  assert.equal(cook.state, "preheat");
+  await o.ring(); // preheat ends
+  await o.ring(); // nudge
+  assert.equal(o.storage.alarm, null);
+  o.clock.now += MIN;
+  await o.act("go", 0);
+  await o.ring(); // flip
+  await o.ring(); // step 1 ends
+  await o.act("go", 1); // at once, no nudge
+  await o.ring(); // done
+  assert.equal(o.storage.alarm, null);
+  assert.deepEqual(o.storage.alarms.map((t) => (t - t0) / MIN), [10, 13, 39, 64, 67, 72]); // 67: the nudge set at the step end, replaced by the tap
+  assert.deepEqual(o.sent.map((p) => p.title), ["Horno caliente", "¿Ya está en el horno?", "Dalo vuelta", "Cambiá el horno a P07", "Listo: pollo al horno con papas"]);
+  await o.alarm(); // a retried alarm: nothing new
+  assert.equal(o.sent.length, 5);
+  assert.equal((await o.view()).state, "done");
+  assert.equal(await o.act("cancel", 1), null);
+  assert.equal(await o.view(), null);
+  assert.equal(o.storage.alarm, null);
+});
+
+test("cook object: view shows what is due without sending; a second start answers the running one", async () => {
+  const o = fakeEnv().cook;
+  await o.start(snap());
+  o.clock.now += 11 * MIN;
+  assert.equal((await o.view()).state, "wait_food");
+  assert.equal(o.sent.length, 0); // the alarm sends it
+  const other = await o.start({ ...snap(), plan_id: 9, dish: "Pizza" });
+  assert.equal(other.busy, true);
+  assert.equal(other.cook.dish, "Pollo al horno con papas");
+});
+
+// ---- reminders in the plan ----
+
+test("plan reminders: in the schema, kept when inside the step, dropped when not, absent on old rows", () => {
+  const step = RESPONSE_SCHEMA.properties.steps.items;
+  assert.ok(step.required.includes("reminders"));
+  assert.equal(step.properties.reminders.items.additionalProperties, false);
+  const p = twoSteps();
+  p.steps[0].reminders = [{ at_min: 50, text: "Fuera" }, { at_min: 30, text: " Rotá la bandeja " }, { at_min: 10, text: "x".repeat(60) }, { at_min: 0, text: "Antes" }];
+  p.steps[1].reminders = [];
+  const out = cleanPlan(p);
+  assert.deepEqual(out.steps[0].reminders, [{ at_min: 10, text: "x".repeat(40) }, { at_min: 30, text: "Rotá la bandeja" }]);
+  assert.equal("reminders" in out.steps[1], false);
+  delete p.steps[0].reminders;
+  assert.equal("reminders" in cleanPlan(p).steps[0], false);
+  assert.equal(cleanPlan({ ...p, steps: [{ ...p.steps[0], reminders: "no" }] }), null);
+});
+
+// ---- Web Push ----
+
+// RFC 8291 section 5 and appendix A.
+const RFC = {
+  asPrivate: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+  asPublic: "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+  uaPublic: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+  salt: "DGv6ra1nlYgDCS1FRnbzlw",
+  auth: "BTBZMqHH6r4Tts7J_aSIgg",
+  body:
+    "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27ml" +
+    "mlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPT" +
+    "pK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+};
+
+test("push: aes128gcm matches the RFC 8291 example byte for byte", async () => {
+  const pub = unb64u(RFC.asPublic);
+  const jwk = { kty: "EC", crv: "P-256", d: RFC.asPrivate, x: b64u(pub.slice(1, 33)), y: b64u(pub.slice(33)) };
+  const local = {
+    privateKey: await crypto.subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]),
+    publicKey: await crypto.subtle.importKey("raw", pub, { name: "ECDH", namedCurve: "P-256" }, true, []),
+  };
+  const out = await encrypt("When I grow up, I want to be a watermelon", RFC.uaPublic, RFC.auth, { salt: unb64u(RFC.salt), local });
+  assert.equal(b64u(out), RFC.body);
+});
+
+// A phone: its key pair and auth secret, and the decryption it does (RFC 8291 from the receiving side).
+async function phone(endpoint = "https://web.push.apple.com/abc") {
+  const keys = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const p256dh = b64u(await crypto.subtle.exportKey("raw", keys.publicKey));
+  const auth = b64u(crypto.getRandomValues(new Uint8Array(16)));
+  const open = async (body) => {
+    const b = new Uint8Array(body);
+    const salt = b.slice(0, 16), asPublic = b.slice(21, 86), enc = new TextEncoder();
+    const as = await crypto.subtle.importKey("raw", asPublic, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const secret = await crypto.subtle.deriveBits({ name: "ECDH", public: as }, keys.privateKey, 256);
+    const hk = async (s, ikm, info, n) => new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: s, info }, await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]), n * 8));
+    const ikm = await hk(unb64u(auth), secret, new Uint8Array([...enc.encode("WebPush: info\0"), ...unb64u(p256dh), ...asPublic]), 32);
+    const key = await crypto.subtle.importKey("raw", await hk(salt, ikm, enc.encode("Content-Encoding: aes128gcm\0"), 16), "AES-GCM", false, ["decrypt"]);
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: await hk(salt, ikm, enc.encode("Content-Encoding: nonce\0"), 12) }, key, b.slice(86)));
+    assert.equal(plain.at(-1), 2);
+    return JSON.parse(new TextDecoder().decode(plain.slice(0, -1)));
+  };
+  return { endpoint, keys: { p256dh, auth }, open };
+}
+
+const vapidKey = async () => {
+  const { privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+  return crypto.subtle.exportKey("jwk", privateKey);
+};
+
+test("push: the VAPID header is an ES256 JWT for the push service's origin, signed by the key it names", async () => {
+  const jwk = await vapidKey();
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const h = await vapidAuth("https://web.push.apple.com/QGuQyavXutnMH", jwk, "https://hornero.hornero-jyb.workers.dev", now);
+  const [, t, k] = h.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.equal(k, publicKey(jwk));
+  const [head, body, sig] = t.split(".");
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(unb64u(head))), { typ: "JWT", alg: "ES256" });
+  const claims = JSON.parse(new TextDecoder().decode(unb64u(body)));
+  assert.equal(claims.aud, "https://web.push.apple.com");
+  assert.equal(claims.sub, "https://hornero.hornero-jyb.workers.dev");
+  assert.ok(claims.exp > now / 1000 && claims.exp <= now / 1000 + 24 * 3600);
+  const pub = await crypto.subtle.importKey("raw", unb64u(k), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, unb64u(sig), new TextEncoder().encode(`${head}.${body}`)));
+});
+
+// fetch stand-in for the push services: records each request, answers the status set per endpoint (201 by default).
+function pushServices(t, statuses = {}) {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    sent.push({ url, init });
+    return new Response(null, { status: statuses[url] ?? 201 });
+  });
+  return sent;
+}
+
+test("push: every phone gets the message encrypted for it; a phone the service forgot (404, 410) is removed", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const a = await phone("https://web.push.apple.com/a"), b = await phone("https://web.push.apple.com/b"), c = await phone("https://fcm.googleapis.com/fcm/send/c");
+  for (const p of [a, b, c]) env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, 0)").run(p.endpoint, p.keys.p256dh, p.keys.auth);
+  const sent = pushServices(t, { [b.endpoint]: 410, [c.endpoint]: 404 });
+  assert.equal(await pushAll(env, { title: "Horno caliente", body: "Meté la comida.", url: "/?v=cook", ttl: 1800 }), 1);
+  assert.equal(sent.length, 3);
+  const toA = sent.find((s) => s.url === a.endpoint);
+  assert.equal(toA.init.method, "POST");
+  assert.equal(toA.init.headers["Content-Encoding"], "aes128gcm");
+  assert.equal(toA.init.headers.TTL, "1800");
+  assert.match(toA.init.headers.Authorization, /^vapid t=.+, k=.+$/);
+  assert.deepEqual(await a.open(toA.init.body), { title: "Horno caliente", body: "Meté la comida.", url: "/?v=cook" });
+  assert.deepEqual(env.db.prepare("SELECT endpoint FROM push_subs").all().map((r) => r.endpoint), [a.endpoint]);
+});
+
+test("push: without the secret nothing is sent and nothing throws", async (t) => {
+  const env = fakeEnv();
+  env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES ('https://web.push.apple.com/a', 'x', 'y', 0)").run();
+  const sent = pushServices(t);
+  assert.equal(await pushAll(env, { title: "x", body: "y", url: "/" }), 0);
+  assert.equal(sent.length, 0);
+  env.VAPID_PRIVATE_KEY = "not json";
+  assert.equal(await pushAll(env, { title: "x", body: "y", url: "/" }), 0);
+});
+
+// ---- routes ----
+
+const NEW_ROUTES = [
+  ["/api/cook", "GET"], ["/api/cook", "POST"], ["/api/cook/act", "POST"],
+  ["/api/push", "GET"], ["/api/push/sub", "POST"], ["/api/push/sub", "DELETE"], ["/api/push/settings", "POST"], ["/api/push/test", "POST"],
+];
+
+test("routes: every new route asks for the code first", async () => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  for (const [path, method] of NEW_ROUTES) {
+    for (const code of [null, "wrong"]) {
+      const res = await handle(req(path, { method, code, body: method === "GET" ? undefined : {} }), env);
+      assert.equal(res.status, 401, `${method} ${path} ${code}`);
+    }
+  }
+  assert.equal(env.cook.storage.alarms.length, 0);
+});
+
+const addRow = (env, plan = twoSteps()) =>
+  env.db.prepare("INSERT INTO history (dish, plan, dish_key) VALUES (?, ?, ?) RETURNING id").get(plan.dish, JSON.stringify(plan), plan.dish.toLowerCase()).id;
+
+test("start: the snapshot carries the plan screen's name and clean reminders", async () => {
+  const env = fakeEnv();
+  const plan = twoSteps();
+  plan.steps[0].reminders.push({ at_min: 99, text: "Fuera del paso" }, { at_min: 10, text: "  Rociar  " });
+  const id = env.db.prepare("INSERT INTO history (dish, plan, dish_key) VALUES (?, ?, ?) RETURNING id").get("pollo", JSON.stringify(plan), "pollo").id;
+  const r = await (await handle(req("/api/cook", { method: "POST", body: { id } }), env)).json();
+  assert.equal(r.cook.dish, "Pollo al horno con papas"); // the assistant's name, as the plan screen shows it
+  assert.deepEqual(r.cook.plan.steps[0].reminders, [{ at_min: 10, text: "Rociar" }, { at_min: 25, text: "Dalo vuelta" }]);
+  assert.deepEqual(r.cook.plan.steps[1].reminders, []);
+  await handle(req("/api/cook/act", { method: "POST", body: { action: "cancel", step: 0 } }), env);
+  const own = env.db.prepare("INSERT INTO history (dish, plan, dish_key, recipe_src) VALUES (?, ?, ?, 'mine') RETURNING id").get("Pollo de la abuela", JSON.stringify(twoSteps()), "pollo de la abuela").id;
+  const o = await (await handle(req("/api/cook", { method: "POST", body: { id: own } }), env)).json();
+  assert.equal(o.cook.dish, "Pollo de la abuela"); // their own recipe keeps their title
+});
+
+test("routes: start, both phones' taps, a second dish, cancel", async () => {
+  const env = fakeEnv();
+  const call = async (path, method = "GET", body) => {
+    const res = await handle(req(path, { method, body }), env);
+    return { status: res.status, ...(await res.json()) };
+  };
+  let r = await call("/api/cook");
+  assert.equal(r.cook, null);
+  assert.equal(typeof r.now, "number");
+  const id = addRow(env);
+  r = await call("/api/cook", "POST", { id });
+  assert.equal(r.status, 200);
+  assert.equal(r.cook.state, "preheat");
+  assert.equal(r.cook.plan_id, id);
+  assert.equal(r.cook.dish, "Pollo al horno con papas");
+  assert.equal((await call("/api/cook", "POST", { id })).status, 200); // same plan: the phone opens the clock
+  const other = addRow(env, { ...twoSteps(), dish: "Pizza" });
+  r = await call("/api/cook", "POST", { id: other });
+  assert.equal(r.status, 409);
+  assert.equal(r.error, "Ya hay una cocción en marcha.");
+  assert.equal(r.cook.dish, "Pollo al horno con papas");
+  r = await call("/api/cook/act", "POST", { action: "go", step: 0 });
+  assert.equal(r.cook.state, "run");
+  r = await call("/api/cook/act", "POST", { action: "go", step: 0 }); // the other phone, too late
+  assert.equal(r.cook.state, "run");
+  r = await call("/api/cook/act", "POST", { action: "pause", step: 0 });
+  assert.equal(r.cook.state, "paused");
+  r = await call("/api/cook/act", "POST", { action: "resume", step: 0 });
+  assert.equal(r.cook.state, "run");
+  r = await call("/api/cook/act", "POST", { action: "cancel", step: 0 });
+  assert.equal(r.cook, null);
+  assert.equal((await call("/api/cook")).cook, null);
+});
+
+test("routes: cook input is checked", async () => {
+  const env = fakeEnv();
+  const status = async (path, body) => (await handle(req(path, { method: "POST", body }), env)).status;
+  assert.equal(await status("/api/cook", {}), 400);
+  assert.equal(await status("/api/cook", { id: "1" }), 400);
+  assert.equal(await status("/api/cook", { id: 99 }), 404);
+  assert.equal(await status("/api/cook", { day: "2026-12-10" }), 404);
+  assert.equal(await status("/api/cook", { day: "x" }), 400);
+  assert.equal(await status("/api/cook", { id: addRow(env, { ...twoSteps(), steps: [] }) }), 400); // no oven
+  assert.equal(await status("/api/cook", "x".repeat(5000)), 413);
+  for (const body of [{ action: "boom", step: 0 }, { action: "go" }, { action: "go", step: 9 }, { action: "go", step: "0" }]) {
+    assert.equal(await status("/api/cook/act", body), 400, JSON.stringify(body));
+  }
+  assert.equal((await (await handle(req("/api/cook/act", { method: "POST", body: { action: "go", step: 0 } }), env)).json()).cook, null); // nothing running
+});
+
+test("routes: the idea of the day cooks from its snapshot, with its row once saved", async () => {
+  const env = fakeEnv();
+  const idea = { dish: "Empanadas de atún", plan: { ...twoSteps(), dish: "Empanadas de atún" }, recipe: null, recipe_src: null };
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0)").run(JSON.stringify({ idea, slots: [] }));
+  const res = await handle(req("/api/cook", { method: "POST", body: { day: "2026-12-10" } }), env);
+  const { cook } = await res.json();
+  assert.equal(cook.dish, "Empanadas de atún");
+  assert.equal(cook.plan_id, null);
+  assert.equal(cook.day, "2026-12-10");
+  assert.equal((await handle(req("/api/cook", { method: "POST", body: { day: "2026-12-10" } }), env)).status, 200); // same idea
+});
+
+test("routes: push key and settings without the secret: no key, no subscribing", async () => {
+  const env = fakeEnv();
+  const r = await (await handle(req("/api/push"), env)).json();
+  assert.deepEqual(r, { key: null, hour: 9 });
+  const p = await phone();
+  assert.equal((await handle(req("/api/push/sub", { method: "POST", body: p }), env)).status, 503);
+});
+
+test("routes: subscription CRUD, input checks, test push to this phone only", async (t) => {
+  const jwk = await vapidKey();
+  const env = fakeEnv({ vapid: jwk });
+  const call = async (path, method, body) => {
+    const res = await handle(req(path, { method, body }), env);
+    return { status: res.status, ...(await res.json()) };
+  };
+  assert.equal((await call("/api/push", "GET")).key, publicKey(jwk));
+  const a = await phone("https://web.push.apple.com/a"), b = await phone("https://web.push.apple.com/b");
+  const sub = (p) => ({ endpoint: p.endpoint, keys: p.keys });
+  assert.deepEqual(await call("/api/push/sub", "POST", sub(a)), { status: 200, daily: true, hour: 9 });
+  await call("/api/push/sub", "POST", sub(b));
+  assert.deepEqual(await call("/api/push/settings", "POST", { endpoint: a.endpoint, daily: false, hour: 20 }), { status: 200, daily: false, hour: 20 });
+  assert.deepEqual(await call("/api/push/sub", "POST", sub(a)), { status: 200, daily: false, hour: 20 }); // subscribing again keeps the switch
+  assert.equal((await call("/api/push", "GET")).hour, 20);
+
+  const bad = [
+    { ...sub(a), endpoint: "http://web.push.apple.com/a" },
+    { ...sub(a), endpoint: "https://evil.example.com/a" },
+    { ...sub(a), endpoint: "https://web.push.apple.com.evil.com/a" },
+    { ...sub(a), endpoint: "https://user@web.push.apple.com/a" },
+    { ...sub(a), endpoint: "https://web.push.apple.com/" + "a".repeat(1100) },
+    { ...sub(a), endpoint: 5 },
+    { endpoint: a.endpoint, keys: { p256dh: a.keys.p256dh.slice(4), auth: a.keys.auth } },
+    { endpoint: a.endpoint, keys: { p256dh: a.keys.p256dh, auth: "AAAA" } },
+    { endpoint: a.endpoint, keys: { p256dh: "!!", auth: a.keys.auth } },
+    { endpoint: a.endpoint },
+  ];
+  for (const body of bad) assert.equal((await call("/api/push/sub", "POST", body)).status, 400, JSON.stringify(body).slice(0, 80));
+  assert.equal((await handle(req("/api/push/sub", { method: "POST", body: { ...sub(a), pad: "x".repeat(5000) } }), env)).status, 413);
+  for (const body of [{ endpoint: a.endpoint, hour: 5 }, { endpoint: a.endpoint, hour: 22 }, { endpoint: a.endpoint, hour: 9.5 }, { endpoint: a.endpoint, daily: "yes" }]) {
+    assert.equal((await call("/api/push/settings", "POST", body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await call("/api/push/settings", "POST", { endpoint: "https://web.push.apple.com/zzz", daily: true })).status, 404);
+
+  const sent = pushServices(t);
+  assert.deepEqual(await call("/api/push/test", "POST", { endpoint: b.endpoint }), { status: 200, ok: true });
+  assert.deepEqual(sent.map((s) => s.url), [b.endpoint]);
+  assert.deepEqual(await b.open(sent[0].init.body), { title: "Hornero", body: "Así suenan los avisos.", url: "/" });
+
+  assert.deepEqual(await call("/api/push/sub", "DELETE", { endpoint: b.endpoint }), { status: 200, ok: true });
+  assert.equal((await call("/api/push/test", "POST", { endpoint: b.endpoint })).status, 404);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 1);
+});
+
+test("routes: a test push the service refuses says so, and a gone phone is forgotten", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const a = await phone();
+  await handle(req("/api/push/sub", { method: "POST", body: { endpoint: a.endpoint, keys: a.keys } }), env);
+  pushServices(t, { [a.endpoint]: 410 });
+  const res = await handle(req("/api/push/test", { method: "POST", body: { endpoint: a.endpoint } }), env);
+  assert.equal(res.status, 502);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 0);
+});
+
+// ---- idea of the day push ----
+
+test("daily push: at the house's hour, once, to the phones with it on", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const on = await phone("https://web.push.apple.com/on"), off = await phone("https://web.push.apple.com/off");
+  env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, 1, 0), (?, ?, ?, 0, 0)").run(on.endpoint, on.keys.p256dh, on.keys.auth, off.endpoint, off.keys.p256dh, off.keys.auth);
+  const idea = { dish: "Empanadas de atún", plan: twoSteps(), recipe: null, recipe_src: null };
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0)").run(JSON.stringify({ idea, slots: [] }));
+  const sent = pushServices(t);
+  await dailyPush(Date.UTC(2026, 11, 10, 11, 0), env); // 8:00 ART: not the hour
+  assert.equal(sent.length, 0);
+  await dailyPush(Date.UTC(2026, 11, 10, 12, 0), env); // 9:00 ART, the default
+  await dailyPush(Date.UTC(2026, 11, 10, 12, 0) + 30_000, env); // a second run in the same hour
+  assert.deepEqual(sent.map((s) => s.url), [on.endpoint]);
+  assert.deepEqual(await on.open(sent[0].init.body), { title: "Hoy: empanadas de atún", body: "Tocá para ver la receta y cómo hornearla.", url: "/?v=today" });
+
+  // another hour for the house; a day with no idea sends nothing
+  env.db.prepare("INSERT INTO settings (name, value) VALUES ('daily_hour', '21')").run();
+  await dailyPush(Date.UTC(2026, 11, 12, 0, 0), env); // 21:00 ART on the 11th: no idea that day
+  assert.equal(sent.length, 1);
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-11', ?, 0)").run(JSON.stringify({ idea: { ...idea, dish: "Pizza" }, slots: [] }));
+  await dailyPush(Date.UTC(2026, 11, 12, 0, 0), env);
+  assert.equal(sent.length, 2);
+  assert.equal((await on.open(sent[1].init.body)).title, "Hoy: pizza");
+});
+
+test("daily push: without the secret it does nothing, not even mark the day", async (t) => {
+  const env = fakeEnv();
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', '{\"idea\":{\"dish\":\"x\"}}', 0)").run();
+  const sent = pushServices(t);
+  await dailyPush(Date.UTC(2026, 11, 10, 12, 0), env);
+  assert.equal(sent.length, 0);
+  assert.equal(env.db.prepare("SELECT pushed_at FROM daily").get().pushed_at, null);
+});
+
+// ---- QA: edges ----
+
+test("cook edge: pause and resume are no-ops where the spec says so (waiting, done, not paused)", () => {
+  const w = begin({ ...snap(), plan: { ...twoSteps(), steps: [{ ...twoSteps().steps[0], preheat_min: 0 }] } }, 0);
+  assert.deepEqual(apply(w, "pause", 0, MIN), w); // wait_food: no Pausar
+  assert.deepEqual(apply(w, "resume", 0, MIN), w);
+  let c = apply(begin(snap(), 0), "go", 0, 0);
+  c = advance(apply(advance(c, 50 * MIN).cook, "go", 1, 50 * MIN), 58 * MIN).cook; // last step ended
+  assert.equal(c.state, "done");
+  assert.deepEqual(apply(c, "pause", 1, 59 * MIN), c);
+  assert.deepEqual(apply(c, "go", 1, 59 * MIN), c);
+  assert.equal(nextAlarm(c), null);
+});
+
+test("cook edge: a pending confirmation nudges once; a tap after the nudge starts the clock and no second nudge comes", () => {
+  let c = advance(begin(snap(), 0), 10 * MIN).cook; // wait_food since 10
+  assert.deepEqual(advance(c, 13 * MIN - 1).pushes, []); // not yet
+  const r = advance(c, 13 * MIN);
+  assert.deepEqual(r.pushes.map((p) => p.title), ["¿Ya está en el horno?"]);
+  assert.equal(nextAlarm(r.cook), null);
+  assert.deepEqual(advance(r.cook, 60 * MIN).pushes, []); // once
+  c = apply(r.cook, "go", 0, 20 * MIN);
+  assert.equal(c.state, "run");
+  assert.equal(c.nudged, false); // the next confirmation (step 2) gets its own single nudge
+  assert.deepEqual(advance(c, 20 * MIN + 1).pushes, []);
+});
+
+test("cook edge: going early during preheat cancels the preheat push; pausing in preheat sends nothing while paused", () => {
+  const run = apply(begin(snap(), 0), "go", 0, 4 * MIN);
+  assert.deepEqual(advance(run, 14 * MIN).pushes, []); // original preheat end: no "Horno caliente"
+  const p = apply(begin(snap(), 0), "pause", 0, 4 * MIN);
+  assert.equal(p.left_ms, 6 * MIN);
+  assert.deepEqual(advance(p, 500 * MIN).pushes, []);
+  const back = apply(p, "resume", 0, 100 * MIN);
+  assert.equal(back.ends_at, 106 * MIN);
+  assert.deepEqual(advance(back, 105 * MIN).pushes, []);
+  assert.deepEqual(advance(back, 106 * MIN).pushes.map((x) => x.title), ["Horno caliente"]);
+});
+
+test("cook edge: pause then resume shifts every remaining reminder by the pause length, each fires once", () => {
+  const plan = twoSteps();
+  plan.steps[0].reminders = [{ at_min: 10, text: "Uno" }, { at_min: 25, text: "Dos" }, { at_min: 40, text: "Tres" }];
+  let c = apply(begin(snap(plan), 0), "go", 0, 0);
+  c = advance(c, 12 * MIN).cook; // "Uno" sent
+  c = apply(c, "pause", 0, 12 * MIN);
+  c = apply(c, "resume", 0, 62 * MIN); // 50 min paused
+  assert.equal(nextAlarm(c), 75 * MIN); // Dos: 25 + 50
+  const titles = [];
+  for (const t of [74 * MIN, 75 * MIN, 75 * MIN, 89 * MIN, 90 * MIN, 90 * MIN, 99 * MIN, 100 * MIN]) {
+    const r = advance(c, t);
+    c = r.cook;
+    titles.push(...r.pushes.map((p) => p.title));
+  }
+  assert.deepEqual(titles, ["Dos", "Tres", "Cambiá el horno a P07"]); // 100 = 50 + the 50 paused
+});
+
+test("cook edge: a very late alarm sends each due push once, in order, and never a stale reminder of a finished step", () => {
+  const plan = twoSteps();
+  plan.steps[0].reminders = [{ at_min: 10, text: "Uno" }, { at_min: 25, text: "Dos" }];
+  const c = apply(begin(snap(plan), 0), "go", 0, 0);
+  const r = advance(c, 45 * MIN); // both reminders overdue, step not over
+  assert.deepEqual(r.pushes.map((p) => p.title), ["Uno", "Dos"]);
+  assert.deepEqual(advance(r.cook, 45 * MIN).pushes, []);
+  const day = advance(c, 24 * 60 * MIN); // a day late: one change push and one nudge, no reminders, no second nudge
+  assert.deepEqual(day.pushes.map((p) => p.title), ["Cambiá el horno a P07", "¿Ya cambiaste a P07?"]);
+  assert.equal(day.cook.state, "wait_change");
+});
+
+test("cook edge: one step with no preheat and no reminders: wait, run, done", () => {
+  const plan = { ...twoSteps(), steps: [{ ...twoSteps().steps[0], preheat_min: 0, reminders: [] }] };
+  let c = begin(snap(plan), 0);
+  assert.equal(c.state, "wait_food");
+  c = apply(c, "go", 0, MIN);
+  assert.equal(nextAlarm(c), 51 * MIN);
+  const r = advance(c, 51 * MIN);
+  assert.equal(r.cook.state, "done");
+  assert.deepEqual(r.pushes.map((p) => p.title), ["Listo: pollo al horno con papas"]);
+  assert.equal(nextAlarm(r.cook), null);
+});
+
+test("cook object edge: pause clears the alarm, a stale alarm while paused sends nothing, resume sets the shifted one", async () => {
+  const o = fakeEnv().cook;
+  const t0 = o.clock.now;
+  await o.start(snap());
+  await o.act("go", 0); // early go during preheat: run, flip at 25
+  assert.equal(o.storage.alarm, t0 + 25 * MIN);
+  o.clock.now = t0 + 5 * MIN;
+  await o.act("pause", 0);
+  assert.equal(o.storage.alarm, null);
+  o.clock.now = t0 + 60 * MIN;
+  await o.alarm(); // a stale alarm that was already in flight
+  assert.equal(o.sent.length, 0);
+  await o.act("resume", 0);
+  assert.equal(o.storage.alarm, t0 + 60 * MIN + 20 * MIN); // flip had 20 min to go
+  await o.ring();
+  assert.deepEqual(o.sent.map((p) => p.title), ["Dalo vuelta"]);
+});
+
+test("cook object edge: cancel mid-run clears the alarm; a stale alarm after it does nothing; a new cooking can start", async () => {
+  const o = fakeEnv().cook;
+  await o.start(snap());
+  await o.act("go", 0);
+  assert.ok(o.storage.alarm);
+  assert.equal(await o.act("cancel", 0), null);
+  assert.equal(o.storage.alarm, null);
+  o.clock.now += 999 * MIN;
+  await o.alarm();
+  assert.equal(o.sent.length, 0);
+  assert.equal((await o.start({ ...snap(), dish: "Pizza", plan_id: 9 })).busy, false);
+});
+
+test("cook object edge: a tap arriving after the step ended acts on the new state, not the old one", async () => {
+  const o = fakeEnv().cook;
+  await o.start(snap());
+  await o.act("go", 0);
+  o.clock.now += 51 * MIN; // alarm slept through the end of step 1
+  const c = await o.act("pause", 0); // pause meant for step 0: stale, must not freeze the change state
+  assert.equal(c.state, "wait_change");
+  assert.deepEqual(o.sent.map((p) => p.title), ["Cambiá el horno a P07"]); // the flip is stale news, skipped
+  assert.equal((await o.act("go", 1)).state, "run");
+});
+
+test("daily push: across 48 hourly crons it goes out once per day, never at 05:30 ART, and at the new hour when changed", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const p = await phone();
+  env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, 1, 0)").run(p.endpoint, p.keys.p256dh, p.keys.auth);
+  const idea = (dish) => JSON.stringify({ idea: { dish, plan: twoSteps(), recipe: null, recipe_src: null }, slots: [] });
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0), ('2026-12-11', ?, 0)").run(idea("Uno"), idea("Dos"));
+  const sent = pushServices(t);
+  const start = Date.UTC(2026, 11, 10, 3, 0); // 00:00 ART on the 10th
+  for (let h = 0; h < 48; h++) {
+    await dailyPush(start + h * 3600e3, env);
+    await dailyPush(start + h * 3600e3 + 59_000, env); // a retry in the same hour
+  }
+  assert.equal(sent.length, 2); // 9:00 ART each day
+  assert.deepEqual([(await p.open(sent[0].init.body)).title, (await p.open(sent[1].init.body)).title], ["Hoy: uno", "Hoy: dos"]);
+  // 05:30 ART is the previous night's job window, not an hour of the house: even set to 6:00 it must wait for 06:00
+  env.db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('daily_hour', '6')").run();
+  env.db.prepare("UPDATE daily SET pushed_at = NULL").run();
+  await dailyPush(Date.UTC(2026, 11, 10, 8, 30), env); // 05:30 ART
+  assert.equal(sent.length, 2);
+  await dailyPush(Date.UTC(2026, 11, 10, 9, 0), env); // 06:00 ART
+  assert.equal(sent.length, 3);
+});
+
+test("routes edge: subscription bodies that are not objects, are bad JSON or oversize get 400/413, nothing stored", async () => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const post = async (body) => (await handle(req("/api/push/sub", { method: "POST", body }), env)).status;
+  for (const body of ["not json", "null", "[]", "5", "{}"]) assert.equal(await post(body), 400, body);
+  assert.equal(await post("x".repeat(100_000)), 413);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 0);
+});
+
+// ---- review fixes ----
+
+test("push: a failed request or a busy service (0, 429, 5xx) gets one retry; a refusal (4xx) does not", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const ps = await Promise.all(["a", "b", "c", "d"].map((k) => phone(`https://web.push.apple.com/${k}`)));
+  for (const p of ps) env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, 0)").run(p.endpoint, p.keys.p256dh, p.keys.auth);
+  const answers = { [ps[0].endpoint]: [503, 201], [ps[1].endpoint]: [429, 503], [ps[2].endpoint]: ["throw", 201], [ps[3].endpoint]: [403] };
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    sent.push(url);
+    assert.equal(init.redirect, "manual");
+    const a = answers[url].shift();
+    if (a === "throw") throw new TypeError("network");
+    return new Response(null, { status: a });
+  });
+  assert.equal(await pushAll(env, { title: "x", body: "y", url: "/" }, { retryMs: 0 }), 2); // a and c on the retry
+  assert.equal(sent.length, 7); // each twice, d once
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 4); // none forgotten
+});
+
+test("push: a message too large for one record is refused, not truncated", async () => {
+  const p = await phone();
+  await assert.rejects(encrypt("x".repeat(4080), p.keys.p256dh, p.keys.auth), /too large/);
+  assert.ok(await encrypt("x".repeat(4079), p.keys.p256dh, p.keys.auth));
+});
+
+test("routes: at most 10 phones; a known phone can always subscribe again", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  for (let i = 0; i < 10; i++) env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES (?, 'x', 'y', 0)").run(`https://web.push.apple.com/${i}`);
+  const fresh = await phone("https://web.push.apple.com/new"), known = await phone("https://web.push.apple.com/3");
+  const post = (p) => handle(req("/api/push/sub", { method: "POST", body: { endpoint: p.endpoint, keys: p.keys } }), env);
+  const res = await post(fresh);
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, "Ya hay demasiados teléfonos con avisos.");
+  assert.equal((await post(known)).status, 200);
+  assert.equal(env.db.prepare("SELECT p256dh FROM push_subs WHERE endpoint = ?").get(known.endpoint).p256dh, known.keys.p256dh);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 10);
+});
+
+test("routes: the test push has its own rate limit key", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const keys = [];
+  env.MODEL_LIMIT = { limit: async ({ key }) => (keys.push(key), { success: false }) };
+  const sent = pushServices(t);
+  const res = await handle(req("/api/push/test", { method: "POST", body: { endpoint: "https://web.push.apple.com/a" } }), env);
+  assert.equal(res.status, 429);
+  assert.deepEqual(keys, ["push"]);
+  assert.equal(sent.length, 0);
+});
+
+test("daily push: a day made late, or an hour missed, still gets its push that day, never after 21:00", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  const p = await phone();
+  env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, 1, 0)").run(p.endpoint, p.keys.p256dh, p.keys.auth);
+  const idea = (dish) => JSON.stringify({ idea: { dish, plan: twoSteps(), recipe: null, recipe_src: null }, slots: [] });
+  const sent = pushServices(t);
+  await dailyPush(Date.UTC(2026, 11, 10, 12, 0), env); // 9:00 ART: no idea yet
+  assert.equal(sent.length, 0);
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0)").run(idea("Tarta"));
+  await dailyPush(Date.UTC(2026, 11, 10, 14, 0), env); // 11:00 ART: made late by a phone
+  await dailyPush(Date.UTC(2026, 11, 10, 15, 0), env);
+  assert.equal(sent.length, 1);
+  assert.equal((await p.open(sent[0].init.body)).title, "Hoy: tarta");
+  // the 11th's idea, every hour from 9:00 missed: 21:00 still sends, 22:00 and 23:00 never do
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-11', ?, 0)").run(idea("Pizza"));
+  await dailyPush(Date.UTC(2026, 11, 12, 1, 0), env); // 22:00 ART
+  await dailyPush(Date.UTC(2026, 11, 12, 2, 0), env); // 23:00 ART
+  assert.equal(sent.length, 1);
+  await dailyPush(Date.UTC(2026, 11, 12, 0, 0), env); // 21:00 ART
+  assert.equal(sent.length, 2);
+});
+
+test("daily push: a day that can't be read is not marked pushed", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', 'not json', 0)").run();
+  pushServices(t);
+  await assert.rejects(dailyPush(Date.UTC(2026, 11, 10, 12, 0), env));
+  assert.equal(env.db.prepare("SELECT pushed_at FROM daily").get().pushed_at, null);
+});
+
+test("scheduled: the 08:00 UTC event makes the day whichever cron it carries; other hours only push", async (t) => {
+  const env = fakeEnv({ vapid: await vapidKey() });
+  let calls = 0;
+  const makeClient = () => (calls++, { beta: { messages: { create: async () => { throw new Error("down"); } } } });
+  pushServices(t);
+  t.mock.method(console, "error", () => {});
+  await scheduled(Date.UTC(2026, 11, 10, 12, 0), env, makeClient); // 9:00 ART: push hour, no day to make
+  assert.equal(calls, 0);
+  await scheduled(Date.UTC(2026, 11, 10, 8, 0), env, makeClient).catch(() => {}); // the model is down: a failed run
+  assert.equal(calls, 1);
+  await scheduled(Date.UTC(2026, 11, 10, 8, 0), env, makeClient).catch(() => {}); // the second 08:00 event: cooldown, no second call
+  assert.equal(calls, 1);
+});
+
+test("cook object: a tap for an older cooking changes nothing; cancel sends no owed push", async () => {
+  const o = fakeEnv().cook;
+  const { cook: c } = await o.start(snap());
+  assert.equal((await o.act("cancel", 0, c.started_at - 1)).state, "preheat"); // a stale "Cerrar" from the last cooking
+  assert.ok(await o.ctx.storage.get("cook"));
+  o.clock.now += 11 * MIN; // the preheat ended; its push is owed
+  assert.equal(await o.act("cancel", 0, c.started_at), null);
+  assert.equal(o.sent.length, 0);
+});
+
+test("routes: started_at, when sent, must be a positive integer", async () => {
+  const env = fakeEnv();
+  for (const started_at of ["1", 1.5, 0, -3, null]) {
+    assert.equal((await handle(req("/api/cook/act", { method: "POST", body: { action: "go", step: 0, started_at } }), env)).status, 400, String(started_at));
+  }
+});

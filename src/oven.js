@@ -66,6 +66,7 @@ ${TABLE}
 - Podés dar varios pasos en orden, máximo 4 (por ejemplo cocinar con P01 y después gratinar con P13 o P07).
 - Si no te dicen cantidad, asumí una porción típica para 2 personas y decilo en "assumption".
 - Si la comida no necesita horno (ensalada, algo de sartén, etc.), devolvé steps vacío y explicalo en "tip".
+- Si a mitad de un paso hay que hacer algo (dar vuelta, rotar la bandeja), ponelo en "reminders" de ese paso y NO también en "note": hasta 3 por paso, "at_min" son los minutos desde que arranca el paso (entre 1 y los minutos del paso menos 1, en orden), "text" es una orden corta en voseo que concuerde con la comida ("Dalo vuelta", "Dala vuelta", "Rotá la bandeja"), hasta 40 caracteres. Si no hace falta, lista vacía.
 - Tiempos y temperaturas concretos, nada de rangos enormes. Español rioplatense, breve y claro.`;
 
 export const RESPONSE_SCHEMA = {
@@ -86,8 +87,21 @@ export const RESPONSE_SCHEMA = {
           preheat_min: { type: "integer", description: "0 si no hace falta precalentar" },
           accessory: { type: "string", enum: ACCESSORIES },
           note: { type: "string", description: "Detalle breve del paso; vacío si no hace falta" },
+          reminders: {
+            type: "array",
+            description: "Avisos a mitad del paso (dar vuelta, rotar); máximo 3; vacío si no hace falta",
+            items: {
+              type: "object",
+              properties: {
+                at_min: { type: "integer", description: "Minutos desde que arranca el paso" },
+                text: { type: "string", description: "Orden corta en voseo, ej. 'Dalo vuelta'" },
+              },
+              required: ["at_min", "text"],
+              additionalProperties: false,
+            },
+          },
         },
-        required: ["program", "purpose", "temp_c", "minutes", "position", "preheat_min", "accessory", "note"],
+        required: ["program", "purpose", "temp_c", "minutes", "position", "preheat_min", "accessory", "note", "reminders"],
         additionalProperties: false,
       },
     },
@@ -111,8 +125,19 @@ export function validatePlan(plan) {
       Number.isInteger(s.temp_c) && s.temp_c >= TEMP_MIN && s.temp_c <= TEMP_MAX &&
       Number.isInteger(s.minutes) && s.minutes >= 1 && s.minutes <= TIME_MAX &&
       Number.isInteger(s.preheat_min) && s.preheat_min >= 0 && s.preheat_min <= 30 &&
-      ACCESSORIES.includes(s.accessory) && (s.accessory !== "pizzera perforada" || s.temp_c <= PIZZERA_MAX)
+      ACCESSORIES.includes(s.accessory) && (s.accessory !== "pizzera perforada" || s.temp_c <= PIZZERA_MAX) &&
+      (s.reminders === undefined || Array.isArray(s.reminders)) // old rows have none; bad items are dropped by cleanPlan
   );
+}
+
+// A step's reminders, kept only when they fall inside the step: at most 3, ascending, text cut to 40. Old rows: [].
+export function stepReminders(s) {
+  const list = Array.isArray(s?.reminders) ? s.reminders : [];
+  const ok = list
+    .filter((r) => r && Number.isInteger(r.at_min) && r.at_min >= 1 && r.at_min <= s.minutes - 1 && typeof r.text === "string" && r.text.trim())
+    .map((r) => ({ at_min: r.at_min, text: r.text.trim().slice(0, 40) }))
+    .sort((a, b) => a.at_min - b.at_min);
+  return ok.filter((r, i) => i === 0 || r.at_min !== ok[i - 1].at_min).slice(0, 3);
 }
 
 // The plan as stored and shown, for every route: checked, unknown keys dropped, text cut well above what the prompt asks.
@@ -123,16 +148,20 @@ export function cleanPlan(plan) {
   return {
     dish: cut(plan.dish, 120),
     assumption: cut(plan.assumption, 200),
-    steps: plan.steps.map((s) => ({
-      program: s.program,
-      purpose: cut(s.purpose, 60),
-      temp_c: s.temp_c,
-      minutes: s.minutes,
-      position: s.position,
-      preheat_min: s.preheat_min,
-      accessory: s.accessory, // one of ACCESSORIES
-      note: cut(s.note, 300),
-    })),
+    steps: plan.steps.map((s) => {
+      const reminders = stepReminders(s);
+      return {
+        program: s.program,
+        purpose: cut(s.purpose, 60),
+        temp_c: s.temp_c,
+        minutes: s.minutes,
+        position: s.position,
+        preheat_min: s.preheat_min,
+        accessory: s.accessory, // one of ACCESSORIES
+        note: cut(s.note, 300),
+        ...(reminders.length ? { reminders } : {}), // absent when none, as in rows from before reminders
+      };
+    }),
     tip: cut(plan.tip, 300),
   };
 }
