@@ -104,7 +104,8 @@ for (const [name, reply] of [
   ["invalid program", ok(plan({ program: "P99" }))],
   ["temp out of range", ok(plan({ temp_c: 500 }))],
   ["temp below oven min (50)", ok(plan({ temp_c: 40 }))],
-  ["spiedo on a program without spiedo", ok(plan({ accessory: "spiedo" }))],
+  ["spiedo (they have no spit), even on a spit program", ok(plan({ program: "P09", accessory: "spiedo" }))],
+  ["pizzera perforada above its 210 °C", ok(plan({ accessory: "pizzera perforada", temp_c: 230 }))],
   ["refusal", { stop_reason: "refusal", content: [] }],
   ["max_tokens", { stop_reason: "max_tokens", content: [{ type: "text", text: '{"dish":' }] }],
   ["no text block", { stop_reason: "end_turn", content: [] }],
@@ -190,7 +191,7 @@ test("suggest: refusal, unparseable text, and out-of-range plans -> 502, nothing
     { stop_reason: "end_turn", content: [{ type: "text", text: "not json" }] },
     ok(plan({ temp_c: 300 })),
     ok(plan({ program: "P99" })),
-    ok(plan({ accessory: "spiedo" })), // P01 has no spiedo
+    ok(plan({ accessory: "spiedo" })), // they have no spit
   ];
   for (const reply of bad) {
     const env = fakeEnv();
@@ -284,6 +285,34 @@ test("validatePlan: inherited program names and non-string text fields are rejec
   assert.equal(validatePlan(plan({ purpose: null })), false);
   assert.equal(validatePlan(plan({ note: 3 })), false);
   assert.equal(validatePlan({ ...plan(), steps: [null] }), false);
+});
+
+test("accessories: no spit anywhere the model can choose it; the pizzera only up to 210 °C", async () => {
+  const acc = RESPONSE_SCHEMA.properties.steps.items.properties.accessory.enum;
+  assert.deepEqual(acc, ["bandeja lisa", "bandeja acanalada", "rejilla", "pizzera perforada"]);
+  assert.match(SYSTEM_PROMPT, /No tienen espada de spiedo/);
+  assert.match(SYSTEM_PROMPT, /pizzera perforada aguanta hasta 210 °C/);
+  assert.doesNotMatch(SYSTEM_PROMPT, /Admite spiedo|espada de spiedo con soporte/);
+  assert.equal(validatePlan(plan({ accessory: "pizzera perforada", temp_c: 210 })), true);
+  assert.equal(validatePlan(plan({ accessory: "pizzera perforada", temp_c: 211 })), false);
+  assert.equal(validatePlan(plan({ accessory: "bandeja lisa", temp_c: 280 })), true);
+  for (const program of ["P05", "P09", "P10", "P11"]) assert.equal(validatePlan(plan({ program, accessory: "spiedo" })), false, program);
+  assert.equal(validatePlan(plan({ program: "P10", accessory: "rejilla" })), true); // the programs stay
+
+  const env = fakeEnv();
+  const res = await handle(req("/api/suggest", { method: "POST", body: { dish: "pizza" } }), env, fakeClient(ok(plan({ accessory: "pizzera perforada", temp_c: 210, minutes: 18 }))).make);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).steps[0].accessory, "pizzera perforada");
+
+  // A plan saved before keeps its spit: listed as stored, and its recipe can still be written.
+  const legacy = { ...plan({ program: "P09", accessory: "spiedo" }), dish: "Pollo al spiedo" };
+  env.db.prepare("INSERT INTO history (dish, quantity, plan, dish_key, quantity_key, favorite) VALUES (?, '', ?, ?, '', 1)")
+    .run("pollo al spiedo", JSON.stringify(legacy), "pollo al spiedo");
+  const rows = await (await handle(req("/api/history"), env)).json();
+  const row = rows.find((r) => r.dish === "pollo al spiedo");
+  assert.deepEqual(row.plan, legacy);
+  const rec = await handle(post("/api/history/" + row.id + "/recipe"), env, fakeClient(ok(recipe())).make);
+  assert.equal(rec.status, 200);
 });
 
 test("routing: id over 15 digits -> 404 route; unexpected errors -> JSON 500 without bodies in the log", async (t) => {
@@ -1434,11 +1463,11 @@ test("plans: unknown keys are dropped and long text is cut, the same for suggest
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
   const long = "x".repeat(5000);
-  const big = { ...plan({ purpose: long, note: long, accessory: long, extra: "?" }), dish: long, assumption: long, tip: long, html: "<b>" };
+  const big = { ...plan({ purpose: long, note: long, extra: "?" }), dish: long, assumption: long, tip: long, html: "<b>" };
   const check = (p) => {
     assert.deepEqual(Object.keys(p).sort(), ["assumption", "dish", "steps", "tip"]);
     assert.deepEqual(Object.keys(p.steps[0]).sort(), ["accessory", "minutes", "note", "position", "preheat_min", "program", "purpose", "temp_c"]);
-    assert.deepEqual([p.dish.length, p.assumption.length, p.tip.length, p.steps[0].purpose.length, p.steps[0].note.length, p.steps[0].accessory.length], [120, 200, 300, 60, 300, 40]);
+    assert.deepEqual([p.dish.length, p.assumption.length, p.tip.length, p.steps[0].purpose.length, p.steps[0].note.length], [120, 200, 300, 60, 300]);
   };
   const out = await (await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(big)).make)).json();
   const { id, favorite, note, recipe: r, recipe_src, ...asked } = out;

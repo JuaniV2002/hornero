@@ -168,8 +168,10 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .oven .tray{fill:#D5CDBF}
 .oven .spit path{stroke:#EFEAE0;stroke-width:2;stroke-dasharray:none}
 .oven .spit ellipse{fill:#C98A4B}
-.oven .tray,.oven .spit,.oven:not(.has-lv) .load,.oven:not(.has-lv) .dot{display:none}
-.oven[data-acc=tray] .tray,.oven[data-acc=spit] .spit{display:inline}
+.oven .pan rect{fill:#D5CDBF}
+.oven .pan path{stroke:#4A3D33;stroke-width:1.2;stroke-dasharray:1.2 2.4}
+.oven .tray,.oven .spit,.oven .pan,.oven:not(.has-lv) .load,.oven:not(.has-lv) .dot{display:none}
+.oven[data-acc=tray] .tray,.oven[data-acc=spit] .spit,.oven[data-acc=pan] .pan{display:inline}
 .oven[data-acc=grid] .rack{stroke-dasharray:4 2.5;stroke-linecap:butt}
 .oven[data-acc=spit] .rack{display:none}
 .oven .dot{fill:#8C4E28}
@@ -503,6 +505,7 @@ li:last-child>.row{border-bottom:0}
     <g class="load">
       <path class="rack" d="M32 0h78"/>
       <rect class="tray" x="40" y="-5.5" width="62" height="5" rx="1.5"/>
+      <g class="pan"><rect x="45" y="-3.6" width="52" height="2.4" rx="1.2"/><path d="M47.5 -2.4h47"/></g>
       <g class="spit"><path d="M32 0h78"/><ellipse cx="71" cy="0" rx="15" ry="8"/></g>
     </g>
     <path d="M30 12h26L36 100h-6z" fill="#fff" opacity=".05"/>
@@ -561,7 +564,8 @@ const ACC = {
   'bandeja lisa': ['tray', 'Bandeja lisa'],
   'bandeja acanalada': ['tray', 'Bandeja acanalada'],
   'rejilla': ['grid', 'Directo sobre la rejilla'],
-  'spiedo': ['spit', 'Spiedo con la espada y su soporte'],
+  'pizzera perforada': ['pan', 'Pizzera perforada'],
+  'spiedo': ['spit', 'Spiedo con la espada y su soporte'], // only in plans saved before: they have no spit
 };
 const KEY = 'hornero_code';
 const CACHE = 'hornero_history'; // last history, so the notebook paints before the network answers
@@ -1513,14 +1517,14 @@ function demoSeed() {
         { program: 'P01', purpose: 'Cocción', temp_c: 180, minutes: 35, position: 'C', preheat_min: 10, accessory: 'bandeja lisa', note: '' },
         { program: 'P13', purpose: 'Gratinar', temp_c: 200, minutes: 6, position: 'B', preheat_min: 0, accessory: 'bandeja lisa', note: 'Con el queso recién puesto.' } ] } },
     { id: 3, dish: 'pizza casera', quantity: '', favorite: 0, created_at: ago(3), note: '',
-      plan: { dish: 'Pizza casera', assumption: 'Calculé 1 pizza de molde de 30 cm.', tip: 'Primero la masa con salsa; la muzzarella va los últimos 5 minutos.', steps: [
-        { program: 'P05', purpose: 'Cocción', temp_c: 230, minutes: 15, position: 'D', preheat_min: 15, accessory: 'bandeja lisa', note: 'Bien abajo, para que la base quede crocante.' } ] } },
-    { id: 2, dish: 'pollo al spiedo', quantity: '1 pollo de 2 kg', favorite: 1, created_at: ago(9), note: 'Quedó bárbaro. Atarlo bien con hilo.',
-      plan: { dish: 'Pollo al spiedo', assumption: '', tip: 'Poné la bandeja lisa en el nivel D para juntar el jugo.', steps: [
-        { program: 'P09', purpose: 'Asar', temp_c: 200, minutes: 70, position: 'C', preheat_min: 5, accessory: 'spiedo', note: 'Centrá bien el pollo en la espada para que gire parejo.' } ] },
+      plan: { dish: 'Pizza casera', assumption: 'Calculé 1 pizza de 30 cm.', tip: 'Primero la masa con salsa; la muzzarella va los últimos 5 minutos.', steps: [
+        { program: 'P05', purpose: 'Cocción', temp_c: 210, minutes: 22, position: 'D', preheat_min: 15, accessory: 'pizzera perforada', note: 'La pizzera no pasa de 210 °C: un poco más de tiempo, bien abajo para que la base quede crocante.' } ] } },
+    { id: 2, dish: 'pollo al horno', quantity: '1 pollo de 2 kg', favorite: 1, created_at: ago(9), note: 'Quedó bárbaro. Atarlo bien con hilo.',
+      plan: { dish: 'Pollo al horno', assumption: '', tip: 'Dejalo reposar 10 minutos antes de trozarlo.', steps: [
+        { program: 'P01', purpose: 'Asar', temp_c: 200, minutes: 75, position: 'C', preheat_min: 5, accessory: 'bandeja lisa', note: 'Pechuga para arriba; rocialo con su jugo a mitad de cocción.' } ] },
       recipe_src: 'sonnet', recipe: { servings: '1 pollo de 2 kg', ingredients: [{ qty: '1', unit: '', item: 'pollo de 2 kg, entero' }, { qty: '2', unit: 'cdas', item: 'aceite' }, { qty: '1', unit: '', item: 'limón' }, { qty: '', unit: '', item: 'Sal, pimienta y pimentón' }],
         steps: [{ text: 'Prendé el horno así va calentando.', oven: null }, { text: 'Untá el pollo con aceite, limón y los condimentos.', oven: null },
-          { text: 'Atalo con hilo y ensartalo en la espada.', oven: null }, { text: 'Al horno en el spiedo, con la bandeja abajo.', oven: 0 }] } },
+          { text: 'Atale las patas con hilo y ponelo en la bandeja.', oven: null }, { text: 'Al horno en la bandeja.', oven: 0 }] } },
     { id: 1, dish: 'tostadas', quantity: '', favorite: 0, created_at: ago(20), note: '',
       plan: { dish: 'Tostadas', assumption: 'Calculé 4 rebanadas de pan.', tip: 'No te alejes: pasan de doradas a quemadas en segundos.', steps: [
         { program: 'P08', purpose: 'Tostar', temp_c: 280, minutes: 3, position: 'A', preheat_min: 5, accessory: 'rejilla', note: 'Dalas vuelta al minuto y medio.' } ] } },
@@ -1539,7 +1543,7 @@ async function demoApi(path, body, method) {
         slots: { manana: [{ id: null, dish: 'Budín de limón' }, { id: null, dish: 'Scones de queso' }, { id: 1, dish: 'Tostadas' }, { id: null, dish: 'Granola casera' }], // id 1 is not in Recetas: left out
           mediodia: [{ id: 5, dish: 'Empanadas de atún' }, { id: null, dish: 'Tarta de jamón y queso' }, { id: 4, dish: 'Lasaña' }],
           tarde: [{ id: null, dish: 'Budín de limón' }, { id: null, dish: 'Medialunas' }, { id: null, dish: 'Chipá' }],
-          noche: [{ id: 2, dish: 'Pollo al spiedo' }, { id: null, dish: 'Pizza casera' }, { id: 4, dish: 'Lasaña' }, { id: null, dish: 'Calzone de verdura' }] } };
+          noche: [{ id: 2, dish: 'Pollo al horno' }, { id: null, dish: 'Pizza casera' }, { id: 4, dish: 'Lasaña' }, { id: null, dish: 'Calzone de verdura' }] } };
     }
     return structuredClone(demo.today);
   }

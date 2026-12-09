@@ -2,20 +2,20 @@
 // Feeds the system prompt and the server-side validation of model output.
 
 export const PROGRAMS = {
-  P01: { name: "Convencional con convección", elements: "resistencias superior e inferior + ventilador", uses: "asar y hornear", spiedo: false },
-  P02: { name: "Convencional", elements: "resistencias superior e inferior", uses: "asar y hornear en un solo nivel", spiedo: false },
-  P03: { name: "Convección + resistencia inferior", elements: "resistencia inferior + ventilador", uses: "hornear en varios niveles", spiedo: false },
-  P04: { name: "Resistencia inferior", elements: "solo resistencia inferior", uses: "cocción extra de la base de la comida", spiedo: false },
-  P05: { name: "Inferior, central y convección", elements: "resistencia inferior + resistencia central (circular) + ventilador", uses: "asar comidas que no requieren cocción intensa: pizzas, galletas, flanes", spiedo: true },
-  P06: { name: "Grill máximo", elements: "resistencias superiores interna y externa", uses: "calor desde arriba, cocción extra de la parte superior", spiedo: false },
-  P07: { name: "Convección + grill máximo", elements: "resistencias superiores interna y externa + ventilador", uses: "dorar y sellar filetes, hamburguesas, algunas verduras", spiedo: false },
-  P08: { name: "Grill mediano", elements: "solo resistencia superior externa", uses: "panceta, tostadas, carne", spiedo: false },
-  P09: { name: "Convección + grill máximo + spiedo", elements: "resistencias superiores interna y externa + ventilador + spiedo", uses: "asar al spiedo con circulación de aire", spiedo: true },
-  P10: { name: "Grill máximo + spiedo", elements: "resistencias superiores interna y externa + spiedo", uses: "ideal para asar al spiedo, calor desde arriba", spiedo: true },
-  P11: { name: "Convección + grill mediano + spiedo", elements: "resistencia superior externa + resistencia circular + ventilador + spiedo", uses: "dorado rápido al spiedo", spiedo: true },
-  P12: { name: "Convección + grill mediano", elements: "resistencia superior externa + resistencia circular + ventilador", uses: "cocinar en varios niveles a la vez, dorado rápido", spiedo: false },
-  P13: { name: "Resistencia central + convección", elements: "resistencia central (circular) + ventilador", uses: "calor superficial: dorar sin cocinar más (gratinar fideos, papas, quesos, salchichas)", spiedo: false },
-  P14: { name: "Descongelar", elements: "solo ventilador", uses: "descongelamiento", spiedo: false },
+  P01: { name: "Convencional con convección", elements: "resistencias superior e inferior + ventilador", uses: "asar y hornear" },
+  P02: { name: "Convencional", elements: "resistencias superior e inferior", uses: "asar y hornear en un solo nivel" },
+  P03: { name: "Convección + resistencia inferior", elements: "resistencia inferior + ventilador", uses: "hornear en varios niveles" },
+  P04: { name: "Resistencia inferior", elements: "solo resistencia inferior", uses: "cocción extra de la base de la comida" },
+  P05: { name: "Inferior, central y convección", elements: "resistencia inferior + resistencia central (circular) + ventilador", uses: "asar comidas que no requieren cocción intensa: pizzas, galletas, flanes" },
+  P06: { name: "Grill máximo", elements: "resistencias superiores interna y externa", uses: "calor desde arriba, cocción extra de la parte superior" },
+  P07: { name: "Convección + grill máximo", elements: "resistencias superiores interna y externa + ventilador", uses: "dorar y sellar filetes, hamburguesas, algunas verduras" },
+  P08: { name: "Grill mediano", elements: "solo resistencia superior externa", uses: "panceta, tostadas, carne" },
+  P09: { name: "Convección + grill máximo + spiedo", elements: "resistencias superiores interna y externa + ventilador + spiedo", uses: "asar al spiedo con circulación de aire" },
+  P10: { name: "Grill máximo + spiedo", elements: "resistencias superiores interna y externa + spiedo", uses: "ideal para asar al spiedo, calor desde arriba" },
+  P11: { name: "Convección + grill mediano + spiedo", elements: "resistencia superior externa + resistencia circular + ventilador + spiedo", uses: "dorado rápido al spiedo" },
+  P12: { name: "Convección + grill mediano", elements: "resistencia superior externa + resistencia circular + ventilador", uses: "cocinar en varios niveles a la vez, dorado rápido" },
+  P13: { name: "Resistencia central + convección", elements: "resistencia central (circular) + ventilador", uses: "calor superficial: dorar sin cocinar más (gratinar fideos, papas, quesos, salchichas)" },
+  P14: { name: "Descongelar", elements: "solo ventilador", uses: "descongelamiento" },
 };
 
 export const POSITIONS = ["A", "B", "C", "D"]; // A = arriba, D = abajo
@@ -23,6 +23,9 @@ export const POSITIONS = ["A", "B", "C", "D"]; // A = arriba, D = abajo
 export const TEMP_MIN = 50;
 export const TEMP_MAX = 280;
 export const TIME_MAX = 300;
+// The pizza pans' maximum (the maker's label).
+export const PIZZERA_MAX = 210;
+export const ACCESSORIES = ["bandeja lisa", "bandeja acanalada", "rejilla", "pizzera perforada"];
 
 const TABLE = `Comida | Peso kg | Posición | Precalentar min | Temp °C | Tiempo min
 Asado de vaca | 1 | C | 15 | 200 | 65-75
@@ -39,7 +42,7 @@ Pollo | 1,5 | B | 5 | 200 | 55-60
 Tostadas | - | A o B | 5 | 280 | 2-3`;
 
 const programList = Object.entries(PROGRAMS)
-  .map(([id, p]) => `- ${id} ${p.name}: ${p.elements}. Uso: ${p.uses}.${p.spiedo ? " Admite spiedo." : ""}`)
+  .map(([id, p]) => `- ${id} ${p.name}: ${p.elements}. Uso: ${p.uses}.`)
   .join("\n");
 
 export const SYSTEM_PROMPT = `Sos el asistente de cocina de un matrimonio argentino que tiene un horno eléctrico nuevo: Aurora QUNUQ (HETG), con panel táctil. Te dicen qué van a cocinar y vos les decís cómo usar ESTE horno para que salga lo mejor posible.
@@ -49,7 +52,9 @@ Programas (solo existen estos, P01 a P14):
 ${programList}
 
 Niveles de altura: 4 posiciones, A (arriba) a D (abajo).
-Accesorios: 1 bandeja lisa, 1 bandeja acanalada, 2 rejillas, espada de spiedo con soporte.
+Accesorios: 1 bandeja lisa y 1 bandeja acanalada (enlozadas), 2 rejillas, 2 pizzeras perforadas (chapa antiadherente de 30 cm con agujeritos para que la base quede crocante).
+- No tienen espada de spiedo: nunca planifiques nada al spiedo. P09, P10 y P11 son para el spiedo: preferí otro programa, salvo que uno sirva igual sin la espada.
+- La pizzera perforada aguanta hasta ${PIZZERA_MAX} °C: nunca la uses por encima. Si la comida pide más calor (una pizza suele pedir 230-280 °C), elegí una bandeja, o la pizzera a ${PIZZERA_MAX} °C o menos con más tiempo.
 Temperatura: por defecto 180 °C, mínimo 50 °C, máximo 280 °C. Tiempo de cocción: por defecto 45 min, máximo 300 min.
 Cómo se usa: ☰ para elegir programa, ∧∨ para moverse, OK para confirmar; luego ∧∨ para la temperatura y OK; ⏻ para arrancar. El reloj fija el tiempo de cocción (el horno se apaga solo al terminar). Se puede cambiar programa, temperatura o tiempo durante la cocción, siempre confirmando con OK. Las rejillas se colocan antes de prender.
 
@@ -79,7 +84,7 @@ export const RESPONSE_SCHEMA = {
           minutes: { type: "integer" },
           position: { type: "string", enum: POSITIONS },
           preheat_min: { type: "integer", description: "0 si no hace falta precalentar" },
-          accessory: { type: "string", enum: ["bandeja lisa", "bandeja acanalada", "rejilla", "spiedo"] },
+          accessory: { type: "string", enum: ACCESSORIES },
           note: { type: "string", description: "Detalle breve del paso; vacío si no hace falta" },
         },
         required: ["program", "purpose", "temp_c", "minutes", "position", "preheat_min", "accessory", "note"],
@@ -92,7 +97,8 @@ export const RESPONSE_SCHEMA = {
   additionalProperties: false,
 };
 
-// Server-side check: structured output guarantees shape; this guards ranges.
+// Server-side check: structured output guarantees shape; this guards ranges. Only new answers come through here:
+// stored plans (some from before, with the "spiedo" they do not have) are shown as they are.
 export function validatePlan(plan) {
   const str = (v) => typeof v === "string";
   if (!plan || !Array.isArray(plan.steps) || plan.steps.length > 4) return false;
@@ -105,7 +111,7 @@ export function validatePlan(plan) {
       Number.isInteger(s.temp_c) && s.temp_c >= TEMP_MIN && s.temp_c <= TEMP_MAX &&
       Number.isInteger(s.minutes) && s.minutes >= 1 && s.minutes <= TIME_MAX &&
       Number.isInteger(s.preheat_min) && s.preheat_min >= 0 && s.preheat_min <= 30 &&
-      (s.accessory !== "spiedo" || PROGRAMS[s.program].spiedo)
+      ACCESSORIES.includes(s.accessory) && (s.accessory !== "pizzera perforada" || s.temp_c <= PIZZERA_MAX)
   );
 }
 
@@ -124,7 +130,7 @@ export function cleanPlan(plan) {
       minutes: s.minutes,
       position: s.position,
       preheat_min: s.preheat_min,
-      accessory: cut(s.accessory, 40),
+      accessory: s.accessory, // one of ACCESSORIES
       note: cut(s.note, 300),
     })),
     tip: cut(plan.tip, 300),
