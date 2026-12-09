@@ -41,7 +41,7 @@ async function suggest(request, env, makeClient) {
   try {
     response = await makeClient(env).beta.messages.create({
       model: "claude-sonnet-5-5",
-      max_tokens: 2000,
+      max_tokens: 4000, // cap only; thinking (always on) shares it
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],

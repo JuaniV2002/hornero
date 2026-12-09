@@ -58,7 +58,7 @@ ${TABLE}
 
 # Cómo responder
 - Usá la tabla como ancla de posición, precalentado, temperatura y tiempo cuando la comida se parece; para el resto, usá criterio de cocina.
-- Podés dar varios pasos en orden (por ejemplo cocinar con P01 y después gratinar con P13 o P07).
+- Podés dar varios pasos en orden, máximo 4 (por ejemplo cocinar con P01 y después gratinar con P13 o P07).
 - Si no te dicen cantidad, asumí una porción típica para 2 personas y decilo en "assumption".
 - Si la comida no necesita horno (ensalada, algo de sartén, etc.), devolvé steps vacío y explicalo en "tip".
 - Tiempos y temperaturas concretos, nada de rangos enormes. Español rioplatense, breve y claro.`;
