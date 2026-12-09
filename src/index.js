@@ -98,12 +98,14 @@ async function askModel(env, makeClient, { system, content, schema, err, max_tok
     const end = start + search;
     // Web search always cites, and citations are refused (400) with a JSON schema: the search turn asks for the
     // JSON in words, and its answer is checked here instead.
-    const json = `${content}\n\nRespondé solo con un objeto JSON que cumpla este esquema, sin texto antes ni después:\n${JSON.stringify(schema)}`;
+    // At low effort and with search left optional, the model answered from memory (0 searches, live): the search
+    // is required in words (forced tool_choice is refused on this model) and the turn runs at medium effort.
+    const json = `${content}\n\nPrimero buscá esta receta en la web; es obligatorio, no la escribas de memoria. Cuando termines de buscar, respondé solo con un objeto JSON que cumpla este esquema, sin texto antes ni después:\n${JSON.stringify(schema)}`;
     let messages = [{ role: "user", content: json }], container;
     try {
       for (;;) {
         // Text between searches and their thinking share the cap: more room than the answer alone needs.
-        const more = { max_tokens: max_tokens + SEARCH_ROOM, tools: [WEB_SEARCH], output_config: { effort: "low" }, ...(container && { container }) };
+        const more = { max_tokens: max_tokens + SEARCH_ROOM, tools: [WEB_SEARCH], output_config: { effort: "medium" }, ...(container && { container }) };
         const r = await ask(messages, more, end - Date.now());
         count(r);
         searches += r.usage?.server_tool_use?.web_search_requests ?? 0;

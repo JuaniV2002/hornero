@@ -380,7 +380,7 @@ test("recipe: written once for the row's plan, stored as 'sonnet', answered from
   assert.deepEqual(await res.json(), { recipe: unsourced(recipe()), recipe_src: "sonnet" }); // no search result in the reply: no sources
   const p = ai.calls[0];
   assert.deepEqual(p.system, [{ type: "text", text: RECIPE_PROMPT, cache_control: { type: "ephemeral" } }]);
-  assert.deepEqual(p.output_config, { effort: "low" }); // a search turn: the schema goes in words
+  assert.deepEqual(p.output_config, { effort: "medium" }); // a search turn: the schema goes in words
   assert.ok(p.messages[0].content.endsWith(JSON.stringify(RECIPE_SCHEMA)));
   assert.deepEqual(p.betas, ["server-side-fallback-2026-07-01"]);
   assert.match(p.messages[0].content, /Comida: pollo[\s\S]*Plan del horno \(JSON\): \{/);
@@ -490,7 +490,7 @@ test("recipe: search off, failing, cut off or erroring -> asked once more withou
     assert.deepEqual(plain.tools, undefined);
     assert.equal(plain.max_tokens, 4000);
     assert.equal(plain.messages.length, 1); // the question as is: the schema is enforced, not asked for in words
-    assert.ok(ai.calls[0].messages[0].content.startsWith(`${plain.messages[0].content}\n\nRespondé solo con un objeto JSON`));
+    assert.ok(ai.calls[0].messages[0].content.startsWith(`${plain.messages[0].content}\n\nPrimero buscá esta receta en la web; es obligatorio`));
     assert.equal(plain.output_config.format.schema, RECIPE_SCHEMA);
   }
   assert.ok(logged.mock.calls.some((c) => c.arguments[0] === "search error" && c.arguments[1] === 400));
@@ -556,9 +556,9 @@ test("recipe: the search turn has no schema (citations 400 with one): the JSON i
   assert.equal(res.status, 200);
   assert.deepEqual((await res.json()).recipe, withSources(src));
   assert.equal(ai.calls.length, 1);
-  assert.deepEqual(ai.calls[0].output_config, { effort: "low" });
+  assert.deepEqual(ai.calls[0].output_config, { effort: "medium" });
   assert.deepEqual(ai.calls[0].tools, [WEB_SEARCH]);
-  assert.match(ai.calls[0].messages[0].content, /^Comida: pollo[\s\S]*Respondé solo con un objeto JSON[\s\S]*"sources"/);
+  assert.match(ai.calls[0].messages[0].content, /^Comida: pollo[\s\S]*Primero buscá esta receta en la web; es obligatorio[\s\S]*respondé solo con un objeto JSON[\s\S]*"sources"/);
 });
 
 test("recipe: pause_turn -> its content goes back as the assistant turn and the call repeats; after 2 continuations, asked without search", async (t) => {
