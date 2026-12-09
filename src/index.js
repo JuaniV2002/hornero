@@ -48,41 +48,120 @@ const key = (s) => s.toLowerCase().normalize("NFC");
 
 const clean = (v) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : "");
 
+// Web search for the recipe calls only (rowRecipe, the cron's idea of the day). Unmeasured until deployed: the PM
+// times it from the "model" log line. max_uses is per turn, failed searches included; 5 covers 3 to 5 versions.
+const WEB_SEARCH = { type: "web_search_20260209", name: "web_search", max_uses: 5 };
+const SEARCH_ROOM = 4000; // extra max_tokens for a search turn: its text between searches and thinking count as output
+const SEARCH_RESUMES = 2; // pause_turn continuations before giving up on search; each re-sends all results so far
+const RECIPE_SEARCH = 70_000; // a recipe's search turn; plus the 50 s fallback call it stays under the page's 130 s abort
+
 // One model call, the same way for every route. Answers the parsed JSON, or a Response to send back.
 // `err` replaces the detailed messages on routes whose screen has one error line of its own.
 // `max_tokens` is a cap only (thinking, always on, shares it); `timeout` (ms) overrides the client's for this call.
-async function askModel(env, makeClient, { system, content, schema, err, max_tokens = 4000, timeout }) {
-  let response;
-  try {
-    response = await makeClient(env).beta.messages.create(
+// `search` (ms) first lets the model search the web, continuations included, for at most that long. If that call
+// fails, runs out of time, or its answer does not parse or pass `valid`, the same question goes once more without
+// search. The answer then has `pages`: the URLs that search returned ([] after the fallback); cleanRecipe keeps only
+// sources among them.
+async function askModel(env, makeClient, { system, content, schema, err, max_tokens = 4000, timeout, search, valid = () => true }) {
+  const client = makeClient(env), start = Date.now(), user = { role: "user", content };
+  const ask = (messages, more, ms) =>
+    client.beta.messages.create(
       {
         model: "claude-sonnet-5-5",
         max_tokens,
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-        messages: [{ role: "user", content }],
+        messages,
         output_config: { effort: "low", format: { type: "json_schema", schema } },
+        ...more,
       },
-      timeout ? { timeout } : undefined
+      ms ? { timeout: ms } : undefined
     );
-  } catch (e) {
-    console.error("anthropic error", e?.status ?? e?.name);
-    return fail(502, err ?? "No pude consultar al asistente. Probá de nuevo en un rato.");
+  // Content can start with thinking, search or fallback blocks (a fallback can follow text from the first model);
+  // the answer is the served model's text: the last run of text blocks (citations can split it). Without a schema
+  // the model may wrap the JSON in prose: only the outermost braces are kept.
+  const parse = (r, loose) => {
+    const blocks = r.content, last = blocks.findLastIndex((b) => b.type === "text");
+    let first = last;
+    while (first > 0 && blocks[first - 1].type === "text") first--;
+    let text = last < 0 ? "" : blocks.slice(first, last + 1).map((b) => b.text).join("");
+    if (loose) text = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
+    try {
+      const out = JSON.parse(text);
+      return out && typeof out === "object" ? out : undefined;
+    } catch {}
+  };
+  let response, out, searches = 0, pages = [], resumes = 0, tokens = [0, 0];
+  const count = (r) => (tokens = [tokens[0] + (r.usage?.input_tokens ?? 0), tokens[1] + (r.usage?.output_tokens ?? 0)]);
+  if (search) {
+    const end = start + search;
+    // Web search always cites, and citations are refused (400) with a JSON schema: the search turn asks for the
+    // JSON in words, and its answer is checked here instead.
+    const json = `${content}\n\nRespondé solo con un objeto JSON que cumpla este esquema, sin texto antes ni después:\n${JSON.stringify(schema)}`;
+    let messages = [{ role: "user", content: json }], container;
+    try {
+      for (;;) {
+        // Text between searches and their thinking share the cap: more room than the answer alone needs.
+        const more = { max_tokens: max_tokens + SEARCH_ROOM, tools: [WEB_SEARCH], output_config: { effort: "low" }, ...(container && { container }) };
+        const r = await ask(messages, more, end - Date.now());
+        count(r);
+        searches += r.usage?.server_tool_use?.web_search_requests ?? 0;
+        // Every page the search returned, wherever its block sits: the dynamic-filtering search may run from code
+        // and nest its results. A failed search holds an error object instead, and citations are not results.
+        const walk = (v) => {
+          if (Array.isArray(v)) v.forEach(walk);
+          else if (v && typeof v === "object") {
+            if (v.type === "web_search_result" && typeof v.url === "string") pages.push(v.url);
+            else Object.values(v).forEach(walk);
+          }
+        };
+        walk(r.content);
+        if (r.stop_reason !== "pause_turn") {
+          // Cut off while searching, or refused with search on: ask again without search.
+          if (r.stop_reason !== "max_tokens" && r.stop_reason !== "refusal") response = r;
+          break;
+        }
+        // The server paused a long search turn: send its content back unchanged (and its code container, if it
+        // opened one) to go on, a few times and only with time left for the turn and the fallback.
+        if (++resumes > SEARCH_RESUMES || end - Date.now() < 15_000) break;
+        messages = [...messages, { role: "assistant", content: r.content }];
+        if (r.container?.id) container = r.container.id;
+      }
+    } catch (e) {
+      // Search disabled for the organization (400), not available with this request, or slow: never the user's problem.
+      console.error("search error", e?.status ?? e?.name, String(e?.message ?? "").slice(0, 200));
+    }
+    // Anything that is not a usable answer is asked again without search.
+    if (response) {
+      out = parse(response, true);
+      if (!out || !valid({ ...out, pages })) {
+        console.error("search answer unusable");
+        response = out = undefined;
+      }
+    }
+    if (!response) pages = [];
   }
-  console.log("model", response.stop_reason, response.usage?.output_tokens); // how close answers run to the cap; never content
+  if (!response) {
+    try {
+      response = await ask([user], {}, timeout);
+      count(response);
+    } catch (e) {
+      console.error("anthropic error", e?.status ?? e?.name);
+      return fail(502, err ?? "No pude consultar al asistente. Probá de nuevo en un rato.");
+    }
+  }
+  // How close answers run to the cap, and what a search costs in time; never content.
+  console.log("model", response.stop_reason, "in", tokens[0], "out", tokens[1], "ms", Date.now() - start,
+    ...(search ? ["searches", searches, "resumes", resumes, "pages", pages.length] : []));
 
   if (response.stop_reason === "refusal") return fail(502, err ?? "El asistente no quiso responder a ese pedido. Probá con otra comida.");
   if (response.stop_reason === "max_tokens") return fail(502, err ?? "La respuesta quedó cortada. Probá de nuevo.");
 
-  // Content can start with thinking or fallback blocks (a fallback can follow text from the first model);
-  // the answer is the served model's text, the last text block.
-  const text = response.content.findLast((b) => b.type === "text")?.text;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return fail(502, err ?? "El asistente devolvió una respuesta ilegible. Probá de nuevo.");
-  }
+  out ??= parse(response);
+  if (!out) return fail(502, err ?? "El asistente devolvió una respuesta ilegible. Probá de nuevo.");
+  if (search) out.pages = pages;
+  return out;
 }
 
 // Their own recipe goes in the user turn, never in the cached system prompt; it is data, not instructions.
@@ -201,9 +280,10 @@ async function rowRecipe(env, makeClient, id) {
 
   const err = "No pude armar la receta. Probá de nuevo.";
   const content = `Comida: ${row.dish}\nCantidad: ${row.quantity || "no especificada"}\nPlan del horno (JSON): ${row.plan}`;
-  const out = await askModel(env, makeClient, { system: RECIPE_PROMPT, content, schema: RECIPE_SCHEMA, err });
+  const valid = (o) => cleanRecipe(o, JSON.parse(row.plan), o.pages);
+  const out = await askModel(env, makeClient, { system: RECIPE_PROMPT, content, schema: RECIPE_SCHEMA, err, search: RECIPE_SEARCH, valid });
   if (out instanceof Response) return out;
-  const recipe = cleanRecipe(out, JSON.parse(row.plan));
+  const recipe = cleanRecipe(out, JSON.parse(row.plan), out.pages);
   if (!recipe) return fail(502, err);
   // Stored only if the plan is still the one it was written for: a re-ask meanwhile makes it stale (11.5).
   const saved = await env.DB.prepare(
@@ -311,7 +391,7 @@ async function deleteHistory(env, id) {
 // A day of ideas runs from 6:00 to 5:59 Argentina time (UTC-3, no daylight saving): the UTC date of now - 9 h.
 const dayOf = (ms) => new Date(ms - 9 * 3600e3).toISOString().slice(0, 10);
 const DAY_ERR = "No pude armar la idea de hoy. Probá de nuevo en un rato.";
-const CLAIM_STALE = 180_000; // a claim with no data this old is from a run that died (the cron's model call times out at 120 s)
+const CLAIM_STALE = 300_000; // a claim with no data this old is from a run that died (the cron's search turn, 120 s, plus its fallback call, 120 s)
 const COOLDOWN = 180_000; // after a failed run, no new paid call for this long: every open gets the error at once
 const WAIT = 52_000; // a phone waits for another run about as long as its own model call could take (50 s)
 const POLL = 3_000; // about 2 queries a poll: a full wait stays well under D1's per-invocation query cap
@@ -353,11 +433,11 @@ function cleanDay(out, saved) {
   let made;
   if (row) {
     const plan = JSON.parse(row.plan);
-    const recipe = row.recipe ? JSON.parse(row.recipe) : cleanRecipe(idea.recipe, plan);
+    const recipe = row.recipe ? JSON.parse(row.recipe) : cleanRecipe(idea.recipe, plan, out.pages);
     made = { dish: dish32(row.dish), plan, recipe, recipe_src: row.recipe ? row.recipe_src : recipe && "sonnet" };
   } else {
     const plan = cleanPlan(idea.plan);
-    const recipe = plan && cleanRecipe(idea.recipe, plan);
+    const recipe = plan && cleanRecipe(idea.recipe, plan, out.pages);
     if (!recipe) return null;
     made = { dish: dish32(idea.dish), plan, recipe, recipe_src: "sonnet" };
   }
@@ -384,7 +464,7 @@ const claim = (env, day, now) =>
 // Makes the day once. The row is claimed before the model call, so two phones (or the cron and a phone) pay once.
 // Answers true when this run wrote the day; false when another run wrote it, or holds it and `wait` is off; a Response on failure.
 // `limit` is charged only by the run that takes the day, so a phone that waits for another is not.
-async function makeDay(env, makeClient, day, { wait = false, limit, timeout } = {}) {
+async function makeDay(env, makeClient, day, { wait = false, limit, timeout, search } = {}) {
   const start = Date.now(), deadline = start + WAIT;
   let now;
   for (;;) {
@@ -407,7 +487,8 @@ async function makeDay(env, makeClient, day, { wait = false, limit, timeout } = 
     "SELECT id, dish, quantity, plan, recipe, recipe_src FROM history WHERE favorite = 1 ORDER BY id DESC LIMIT 40"
   ).all();
   const out = await askModel(env, makeClient, {
-    system: DAILY_PROMPT, content: await dailyAsk(env, day, saved), schema: DAILY_SCHEMA, err: DAY_ERR, max_tokens: 8000, timeout,
+    system: DAILY_PROMPT, content: await dailyAsk(env, day, saved), schema: DAILY_SCHEMA, err: DAY_ERR, max_tokens: 8000, timeout, search,
+    valid: (o) => cleanDay(o, saved),
   });
   const made = out instanceof Response ? null : cleanDay(out, saved);
   if (!made) {
@@ -480,7 +561,9 @@ export async function cron(scheduledTime, env, makeClient = makeAnthropic) {
   const day = dayOf(scheduledTime + 6 * 3600e3);
   try {
     if (await readDay(env, day)) return;
-    const made = await makeDay(env, makeClient, day, { timeout: 120_000 }); // no phone waits on it: room for a long answer
+    // No phone waits on it: room for a long answer, and the only daily run that searches the web for the recipe
+    // (a phone that makes the day must answer within WAIT, and the "Ideas para ahora" come in the same call).
+    const made = await makeDay(env, makeClient, day, { timeout: 120_000, search: 120_000 });
     if (made instanceof Response) throw new Error("daily failed " + made.status); // shows as failed; a rerun hits the cooldown, no second call
     if (made !== true) return;
     // Unit 3 sends the push here (title `Hoy: <dish>`, opens /?v=today), once the day is written.

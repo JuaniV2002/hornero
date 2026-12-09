@@ -232,7 +232,9 @@ li:last-child>.row{border-bottom:0}
 .file:focus-within{outline:3px solid var(--blue);outline-offset:2px}
 .page{--mx:38px;--lh:32px;--ry:13px;margin:16px 0;padding:16px 14px 32px calc(var(--mx) + 16px);line-height:32px}
 .page h2{font:700 20px/32px var(--f-display)}
-.page ul+h2,.page ol+h2{margin-top:32px}
+.page ul+h2,.page ol+h2,.page ul+.src,.page ol+.src{margin-top:32px}
+.page .src{font-size:15px;color:var(--ink-2)}
+.page .src a{color:var(--blue);overflow-wrap:anywhere}
 .page ol{margin:0;padding:0;list-style:none;counter-reset:paso}
 .page ol li{position:relative;counter-increment:paso}
 .page ol li::before{content:counter(paso);position:absolute;left:calc(-16px - var(--mx));width:var(--mx);text-align:center;font:700 18px/32px var(--f-display);color:var(--ink-2)}
@@ -366,8 +368,8 @@ li:last-child>.row{border-bottom:0}
     <div id="plan-recipe">
       <div class="ficha wait" id="recipe-wait" role="status" hidden>
         <h2>Armando la receta</h2>
-        <span class="sr">Armando la receta. Tarda unos segundos.</span>
-        <p class="rot" aria-hidden="true"><span>Calculando las cantidades…</span><span>Ordenando los pasos…</span><span>Acomodándola al plan del horno…</span><span>Ya casi…</span></p>
+        <span class="sr">Armando la receta. Busca recetas en la web y puede tardar un minuto.</span>
+        <p class="rot" aria-hidden="true"><span>Buscando recetas bien valoradas…</span><span>Comparando versiones…</span><span>Calculando las cantidades…</span><span>Acomodándola al plan del horno…</span></p>
       </div>
       <p class="err" id="recipe-err" role="alert" hidden></p>
       <button class="btn btn-wide" type="button" id="recipe-retry" hidden>Reintentar</button>
@@ -590,7 +592,8 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
   // the server gives up on the assistant before this; past it the phone would just spin
   const ctl = new AbortController();
   const slow = (method === 'POST' && /^\/api\/(suggest|recipe\/read|history(\/\d+\/recipe)?)$/.test(path)) || path === '/api/today'; // the calls that wait on the assistant
-  const timer = slow ? setTimeout(() => ctl.abort(), 60000) : 0;
+  // A row's recipe searches the web first: up to 70 s, then 50 s more if it has to ask again without search.
+  const timer = slow ? setTimeout(() => ctl.abort(), /^\/api\/history\/\d+\/recipe$/.test(path) ? 130000 : 60000) : 0;
   try {
     res = await fetch(path, {
       method,
@@ -859,6 +862,24 @@ function recipePage(page, r, steps, slips = true) {
     const list = h(rest.length > 1 ? 'ol' : 'ul');
     for (const st of rest) { const li = h('li', '', (st && st.purpose) || 'Cocción'); li.append(slip(st || {})); list.append(li); }
     page.append(h('h2', '', 'En el horno'), list);
+  }
+  // The pages the assistant compared (server-checked against what the search returned). An empty list: the search
+  // failed or no page passed the check. No list at all: no search was tried (their own recipe, a phone-made day, or older).
+  if (Array.isArray(r.sources)) {
+    const ul = h('ul', 'src');
+    for (const s of r.sources) {
+      let url = null;
+      try { url = new URL(String(s && s.url)); } catch {}
+      if (!url || url.protocol !== 'https:') continue;
+      const a = h('a', '', String((s && s.title) || url.hostname));
+      a.href = url.href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      const li = h('li');
+      li.append(a);
+      ul.append(li);
+    }
+    page.append(...(ul.childElementCount ? [h('h2', '', 'Fuentes'), ul] : [h('p', 'src', 'Sin fuentes.')]));
   }
 }
 
@@ -1446,13 +1467,14 @@ const R_EMPANADAS = { dish: 'Empanadas de atún', servings: '12 empanadas',
 function demoRecipe(row) {
   const steps = row.plan.steps;
   if (!steps.length) return { servings: '2 porciones', ingredients: [{ qty: '2', unit: '', item: 'tomates' }, { qty: '250', unit: 'g', item: 'muzzarella fresca' }, { qty: '', unit: '', item: 'Albahaca, sal y aceite de oliva' }],
-    steps: [{ text: 'Cortá los tomates y la muzzarella en rodajas.', oven: null }, { text: 'Intercalalos en una fuente con la albahaca.', oven: null }, { text: 'Salá y rociá con aceite al servir.', oven: null }] };
+    steps: [{ text: 'Cortá los tomates y la muzzarella en rodajas.', oven: null }, { text: 'Intercalalos en una fuente con la albahaca.', oven: null }, { text: 'Salá y rociá con aceite al servir.', oven: null }], sources: [] };
   return { servings: row.quantity || '2 porciones',
     ingredients: [{ qty: '1', unit: 'kg', item: 'de lo principal' }, { qty: '500', unit: 'g', item: 'papas' }, { qty: '3', unit: 'cdas', item: 'aceite de oliva' }, { qty: '', unit: '', item: 'Sal y pimienta' }],
     steps: [...(steps.some((s) => s.preheat_min) ? [{ text: 'Prendé el horno así va calentando.', oven: null }] : []),
       { text: 'Cortá las papas en gajos, sin pelar.', oven: null }, { text: 'Condimentá todo con el aceite, sal y pimienta.', oven: null },
       ...steps.map((s, i) => ({ text: i ? 'Cambiá el programa para ' + String(s.purpose || 'terminar').toLowerCase() + '.' : 'Al horno en la bandeja, con las papas alrededor.', oven: i })),
-      { text: 'Dejalo reposar 5 min antes de servir.', oven: null }] };
+      { text: 'Dejalo reposar 5 min antes de servir.', oven: null }],
+    sources: [{ title: 'Paulina Cocina', url: 'https://www.paulinacocina.net/' }, { title: 'Cookpad Argentina', url: 'https://cookpad.com/ar' }] };
 }
 function demoPlan(dish) {
   const d = dish.toLowerCase();

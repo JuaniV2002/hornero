@@ -46,11 +46,16 @@ function fakeClient(reply) {
   const make = () => ({ beta: { messages: { create: async (params) => (calls.push(params), reply) } } });
   return { calls, make };
 }
-// Fake client with one reply per call, in order.
+// Fake client with one reply per call, in order; an Error reply is thrown, like the SDK's API errors.
 function seqClient(...replies) {
-  const calls = [];
-  const make = () => ({ beta: { messages: { create: async (params) => (calls.push(params), replies[calls.length - 1]) } } });
-  return { calls, make };
+  const calls = [], opts = [];
+  const make = () => ({ beta: { messages: { create: async (params, o) => {
+    calls.push(params), opts.push(o);
+    const r = replies[calls.length - 1];
+    if (r instanceof Error) throw r;
+    return r;
+  } } } });
+  return { calls, opts, make };
 }
 const ok = (p) => ({ stop_reason: "end_turn", content: [{ type: "thinking", thinking: "" }, { type: "text", text: JSON.stringify(p) }] });
 
@@ -332,6 +337,8 @@ const recipe = (steps = [{ text: "Al horno en la bandeja lisa.", oven: 0 }]) => 
   ingredients: [{ qty: "1,5", unit: "kg", item: "pollo" }, { qty: "", unit: "", item: "Sal y pimienta" }],
   steps: [{ text: "Salpimentá el pollo.", oven: null }, ...steps],
 });
+// What the server stores for a recipe whose web search was tried but gave no usable page: an empty source list.
+const unsourced = (r) => ({ ...r, sources: [] });
 const mineBody = { dish: "Empanadas de atún", servings: "12 empanadas", ingredients: [" 12 tapas ", "", "2 latas de atún"], steps: ["Rehogá la cebolla.", "  "] };
 const post = (path, body) => req(path, { method: "POST", body });
 
@@ -341,23 +348,213 @@ test("recipe: written once for the row's plan, stored as 'sonnet', answered from
   const ai = fakeClient(ok(recipe()));
   let res = await handle(post("/api/history/1/recipe"), env, ai.make);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { recipe: recipe(), recipe_src: "sonnet" });
+  assert.deepEqual(await res.json(), { recipe: unsourced(recipe()), recipe_src: "sonnet" }); // no search result in the reply: no sources
   const p = ai.calls[0];
   assert.deepEqual(p.system, [{ type: "text", text: RECIPE_PROMPT, cache_control: { type: "ephemeral" } }]);
-  assert.equal(p.output_config.format.schema, RECIPE_SCHEMA);
-  assert.equal(p.output_config.effort, "low");
+  assert.deepEqual(p.output_config, { effort: "low" }); // a search turn: the schema goes in words
+  assert.ok(p.messages[0].content.endsWith(JSON.stringify(RECIPE_SCHEMA)));
   assert.deepEqual(p.betas, ["server-side-fallback-2026-07-01"]);
   assert.match(p.messages[0].content, /Comida: pollo[\s\S]*Plan del horno \(JSON\): \{/);
 
   // Reintentar / second phone: no model call
   res = await handle(post("/api/history/1/recipe"), env, ai.make);
-  assert.deepEqual((await res.json()).recipe, recipe());
+  assert.deepEqual((await res.json()).recipe, unsourced(recipe()));
   assert.equal(ai.calls.length, 1);
 
   const [row] = await (await handle(req("/api/history"), env)).json();
-  assert.deepEqual(row.recipe, recipe());
+  assert.deepEqual(row.recipe, unsourced(recipe()));
   assert.equal(row.recipe_src, "sonnet");
   assert.equal((await handle(post("/api/history/9/recipe"), env, ai.make)).status, 404);
+});
+
+// --- Recipe web search: the row's recipe and the cron's idea of the day search first, with sources ---
+
+const WEB_SEARCH = { type: "web_search_20260209", name: "web_search", max_uses: 5 };
+const page = (url, title = "x") => ({ type: "web_search_result", url, title, encrypted_content: "e", page_age: null });
+const used = { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "pollo al horno con papas" } };
+const hits = { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [page("https://www.paulinacocina.net/pollo")] };
+const failed = { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: { type: "web_search_tool_result_error", error_code: "unavailable" } };
+// A search turn's answer: the search blocks, then the JSON split in two text blocks like citations split it.
+const searched = (r, blocks = [used, hits], stop_reason = "end_turn") => {
+  const text = JSON.stringify(r), half = Math.floor(text.length / 2);
+  return {
+    stop_reason,
+    usage: { input_tokens: 9000, output_tokens: 900, server_tool_use: { web_search_requests: 1 } },
+    content: [{ type: "thinking", thinking: "" }, ...blocks, { type: "text", text: text.slice(0, half) }, { type: "text", text: text.slice(half), citations: [] }],
+  };
+};
+const paused = { stop_reason: "pause_turn", content: [{ type: "thinking", thinking: "" }, used, hits] };
+const withSources = (sources) => ({ ...recipe(), sources });
+
+test("recipe: searches the web first (tool, 4000 more tokens, 70 s); keeps only the https sources it used, at most 5, and stores them", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const sources = [
+    { title: "Pollo al horno con papas - Paulina Cocina", url: "https://www.paulinacocina.net/pollo" },
+    { title: "not among the results", url: "https://e.com/made-up" },
+    { title: "same site, another page", url: "https://cookpad.com/ar/recetas/2" },
+    { title: "", url: " https://cookpad.com/ar/recetas/1 " }, // no title: the site's name
+    { title: "http only", url: "http://example.com/a" },
+    { title: "script", url: "javascript:alert(1)" },
+    { title: "not a url", url: "pollo" },
+    { title: "y".repeat(80), url: "https://a.com/1" },
+    { title: "b", url: "https://b.com/" },
+    { title: "c", url: "https://c.com:8443/?utm_source=x" },
+    { title: "d, one too many", url: "https://d.com/" },
+  ];
+  // The result list may spell a page without "www." or with a trailing slash; the page's own link is stored, without
+  // its fragment.
+  const found = ["https://paulinacocina.net/pollo/", "https://cookpad.com/ar/recetas/1", "https://a.com/1", "https://b.com/", "https://c.com:8443/?utm_source=x#top", "https://d.com/"];
+  const ai = seqClient(searched(withSources(sources), [used, { ...hits, content: found.map((u) => page(u)) }]));
+  const res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.equal(res.status, 200);
+  const want = [
+    { title: "Pollo al horno con papas - Paulina Cocina", url: "https://paulinacocina.net/pollo/" },
+    { title: "cookpad.com", url: "https://cookpad.com/ar/recetas/1" },
+    { title: "y".repeat(60), url: "https://a.com/1" },
+    { title: "b", url: "https://b.com/" },
+    { title: "c", url: "https://c.com:8443/?utm_source=x" },
+  ];
+  assert.deepEqual((await res.json()).recipe, withSources(want));
+  assert.equal(ai.calls.length, 1);
+  assert.deepEqual(ai.calls[0].tools, [WEB_SEARCH]);
+  assert.equal(ai.calls[0].max_tokens, 8000);
+  assert.ok(ai.opts[0].timeout > 69_000 && ai.opts[0].timeout <= 70_000, String(ai.opts[0].timeout));
+  const [row] = await (await handle(req("/api/history"), env)).json();
+  assert.deepEqual(row.recipe.sources, want);
+
+  // "Ideas para ahora" and the plan never search.
+  const plain = seqClient(ok(plan()));
+  await handle(post("/api/suggest", { dish: "pizza" }), env, plain.make);
+  assert.equal(plain.calls[0].tools, undefined);
+});
+
+test("recipe: search off, failing, cut off or erroring -> asked once more without search, no sources, still 200", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const logged = t.mock.method(console, "error", () => {});
+  const listed = withSources([{ title: "made up", url: "https://made.up/" }]);
+  const bad400 = Object.assign(new Error("web search is not enabled"), { status: 400 });
+  const junk = { ...searched(listed), content: [used, hits, { type: "text", text: "Encontré varias recetas." }] };
+  const cases = [
+    // search not enabled for the organization
+    [bad400, ok(listed)],
+    // the search turn timed out
+    [Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" }), ok(listed)],
+    // cut off while searching
+    [searched(listed, [used, hits], "max_tokens"), ok(listed)],
+    // refused with search on
+    [searched(listed, [used, hits], "refusal"), ok(listed)],
+    // the search answer is not JSON, or not a recipe
+    [junk, ok(listed)],
+    [searched({ servings: "4", ingredients: ["1 kg de pollo"], steps: [] }), ok(listed)],
+  ];
+  for (const replies of cases) {
+    const env = fakeEnv();
+    insert(env, "pollo");
+    const ai = seqClient(...replies);
+    const res = await handle(post("/api/history/1/recipe"), env, ai.make);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).recipe, unsourced(recipe())); // the sources the plain call made up are dropped
+    assert.equal(ai.calls.length, replies.length);
+    const plain = ai.calls.at(-1);
+    assert.deepEqual(plain.tools, undefined);
+    assert.equal(plain.max_tokens, 4000);
+    assert.equal(plain.messages.length, 1); // the question as is: the schema is enforced, not asked for in words
+    assert.ok(ai.calls[0].messages[0].content.startsWith(`${plain.messages[0].content}\n\nRespondé solo con un objeto JSON`));
+    assert.equal(plain.output_config.format.schema, RECIPE_SCHEMA);
+  }
+  assert.ok(logged.mock.calls.some((c) => c.arguments[0] === "search error" && c.arguments[1] === 400));
+
+  // Every search errored but the answer came: kept, one call, sources dropped (they cannot come from a search).
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const ai = seqClient(searched(listed, [used, failed]));
+  const res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.deepEqual((await res.json()).recipe, unsourced(recipe()));
+  assert.equal(ai.calls.length, 1);
+
+  // Both calls fail: the route's own error, as before.
+  const env2 = fakeEnv();
+  insert(env2, "pollo");
+  const boom = Object.assign(new Error("x"), { status: 529 });
+  const res2 = await handle(post("/api/history/1/recipe"), env2, seqClient(boom, boom).make);
+  assert.equal(res2.status, 502);
+
+  // Refused with and without search: the refusal, as before.
+  const env3 = fakeEnv();
+  insert(env3, "pollo");
+  const no = { stop_reason: "refusal", content: [] };
+  const refused = seqClient(searched(listed, [used, hits], "refusal"), no);
+  const res3 = await handle(post("/api/history/1/recipe"), env3, refused.make);
+  assert.equal(res3.status, 502);
+  assert.equal(refused.calls.length, 2);
+  assert.equal(env3.db.prepare("SELECT recipe FROM history").get().recipe, null);
+});
+
+test("recipe: pages are found wherever the dynamic-filtering search puts them; a paused turn's container goes back", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const src = [
+    { title: "a", url: "https://a.com/1" },
+    { title: "b", url: "https://b.com/2" },
+    { title: "c", url: "https://c.com/3" },
+    { title: "cited only", url: "https://cited.com/x" },
+  ];
+  // A result block run from code (with a caller), one nested in another block, and a citation that is not a result.
+  const fromCode = { ...hits, caller: { type: "code_execution_20260120", tool_id: "srvtoolu_0" }, content: [page("https://a.com/1")] };
+  const nested = { type: "code_execution_tool_result", tool_use_id: "srvtoolu_0", content: { type: "x", content: [{ ...hits, content: [page("https://b.com/2")] }] } };
+  const cite = { type: "text", text: "", citations: [{ type: "web_search_result_location", url: "https://cited.com/x", title: "t", encrypted_index: "e", cited_text: "" }] };
+  const pausedIn = { ...paused, container: { id: "container_1", expires_at: "2026-12-09T00:00:00Z" }, content: [used, fromCode, nested, cite, failed] };
+  const ai = seqClient(pausedIn, searched(withSources(src), [used, { ...hits, content: [page("https://c.com/3")] }]));
+  const res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.deepEqual((await res.json()).recipe, withSources(src.slice(0, 3)));
+  assert.equal(ai.calls.length, 2);
+  assert.equal(ai.calls[0].container, undefined);
+  assert.equal(ai.calls[1].container, "container_1");
+});
+
+test("recipe: the search turn has no schema (citations 400 with one): the JSON is asked for in words and read out of prose", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const src = [{ title: "Paulina Cocina", url: "https://www.paulinacocina.net/pollo" }];
+  const prose = searched(withSources(src));
+  prose.content.splice(-2, 0, { type: "text", text: "Acá va la receta:\n" });
+  const ai = seqClient(prose);
+  const res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).recipe, withSources(src));
+  assert.equal(ai.calls.length, 1);
+  assert.deepEqual(ai.calls[0].output_config, { effort: "low" });
+  assert.deepEqual(ai.calls[0].tools, [WEB_SEARCH]);
+  assert.match(ai.calls[0].messages[0].content, /^Comida: pollo[\s\S]*Respondé solo con un objeto JSON[\s\S]*"sources"/);
+});
+
+test("recipe: pause_turn -> its content goes back as the assistant turn and the call repeats; after 2 continuations, asked without search", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const src = [{ title: "Paulina Cocina", url: "https://www.paulinacocina.net/pollo" }];
+  const ai = seqClient(paused, searched(withSources(src), []));
+  const res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.deepEqual((await res.json()).recipe, withSources(src)); // the pages found before the pause count
+  assert.equal(ai.calls.length, 2);
+  assert.deepEqual(ai.calls[1].messages, [ai.calls[0].messages[0], { role: "assistant", content: paused.content }]);
+  assert.deepEqual(ai.calls[1].tools, [WEB_SEARCH]);
+  assert.equal(ai.calls[0].messages.length, 1); // the first request is not changed afterwards
+
+  const env2 = fakeEnv();
+  insert(env2, "pollo");
+  const stuck = seqClient(paused, paused, paused, ok(withSources(src)));
+  const res2 = await handle(post("/api/history/1/recipe"), env2, stuck.make);
+  assert.equal(res2.status, 200);
+  assert.deepEqual((await res2.json()).recipe, unsourced(recipe()));
+  assert.equal(stuck.calls.length, 4);
+  assert.equal(stuck.calls[2].messages.length, 3);
+  assert.equal(stuck.calls[3].tools, undefined);
+  assert.equal(stuck.calls[3].messages.length, 1);
 });
 
 test("recipe: bad oven indexes become null, lists and texts are cut to the spec's limits", async () => {
@@ -816,7 +1013,7 @@ test("today: the first GET of the day makes it (one model call, the shared reque
   assert.equal(res.status, 200);
   const out = await res.json();
   assert.equal(out.day, "2026-12-10");
-  assert.deepEqual(out.idea, { dish: "Empanadas de atún", plan: plan(), recipe: recipe(), recipe_src: "sonnet", row_id: null });
+  assert.deepEqual(out.idea, { dish: "Empanadas de atún", plan: plan(), recipe: recipe(), recipe_src: "sonnet", row_id: null }); // no search tried: no sources
   assert.deepEqual(out.slots.manana, slot("Budín de limón", "Scones de queso", "Granola casera"));
   assert.deepEqual(Object.keys(out.slots), ["manana", "mediodia", "tarde", "noche"]);
 
@@ -827,6 +1024,7 @@ test("today: the first GET of the day makes it (one model call, the shared reque
   assert.deepEqual(p.system, [{ type: "text", text: ovenJs.DAILY_PROMPT, cache_control: { type: "ephemeral" } }]);
   assert.equal(p.output_config.effort, "low");
   assert.equal(p.output_config.format.schema, ovenJs.DAILY_SCHEMA);
+  assert.equal(p.tools, undefined); // a phone makes the day without web search: the ideas for now stay fast
 
   assert.deepEqual(await (await today(env, ai.make)).json(), out);
   assert.equal(ai.calls.length, 1);
@@ -909,7 +1107,7 @@ test("today: model failure or a bad answer -> 502 with a clean message, nothing 
 test("today: a claim left by a run that died is taken over after a while; a fresh one is not", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 5 * 60_000);
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 6 * 60_000);
   const ai = fakeClient(ok(dayReply()));
   assert.equal((await today(env, ai.make)).status, 200);
   assert.equal(ai.calls.length, 1);
@@ -1012,11 +1210,11 @@ test("today: behind the code; making the day counts against the model limit, rea
   assert.equal((await handle(post("/api/today/save", { day: "2026-12-10" }), env)).status, 200);
 });
 
-test("today: a claim is stale only past 180 s (exactly 180 s is still held, 180.001 s is taken over)", async (t) => {
+test("today: a claim is stale only past 300 s (exactly 300 s is still held, 300.001 s is taken over)", async (t) => {
   clock(t, "2026-12-10T08:00:00Z");
   const env = fakeEnv();
   const ai = fakeClient(ok(dayReply()));
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 180_000);
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 300_000);
   await worker.cron(Date.now(), env, ai.make);
   assert.equal(ai.calls.length, 0);
   t.mock.timers.setTime(Date.now() + 1);
@@ -1129,7 +1327,7 @@ test("today: a claim that goes stale while a phone waits is taken over by that p
   const start = new Date("2026-12-10T12:00:00Z").getTime();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
   const env = fakeEnv();
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(start - 170_000); // stale in 10 s
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(start - 290_000); // stale in 10 s
   const ai = fakeClient(ok(dayReply()));
   const res = await drive(t, today(env, ai.make));
   assert.equal(res.status, 200);
@@ -1150,7 +1348,7 @@ test("today: a run taken over as dead cannot write the day or mark it failed; th
   const dead = hang(), live = hang();
   const first = today(env, dead.make); // takes the claim, then hangs in the model call
   while (!dead.release) await tick();
-  t.mock.timers.setTime(Date.now() + 180_001); // its claim looks dead now
+  t.mock.timers.setTime(Date.now() + 300_001); // its claim looks dead now
   const second = worker.cron(Date.now(), env, live.make); // takes it over, asks the model
   while (!live.release) await tick();
   dead.release({ stop_reason: "refusal", content: [] }); // the old run fails: it must not mark the new run's claim failed
@@ -1169,7 +1367,7 @@ test("today: a run taken over as dead that answers first does not write; the day
   const tick = () => new Promise((r) => setImmediate(r));
   const first = today(env, make);
   while (releases.length < 1) await tick();
-  t.mock.timers.setTime(Date.now() + 180_001);
+  t.mock.timers.setTime(Date.now() + 300_001);
   const second = today(env, make);
   while (releases.length < 2) await tick();
   releases[0](ok(dayReply({ dish: "Pizza vieja" })));
@@ -1203,15 +1401,15 @@ test("today: the run that makes the day goes to ctx.waitUntil, so it finishes if
   assert.equal(kept.length, 1);
 });
 
-test("today: the daily call has room for a long answer (8000 tokens); the cron's waits up to 120 s; other routes keep 4000 and the client's timeout", async (t) => {
+test("today: the daily call has room for a long answer (8000 tokens); the cron's searches with 4000 more and up to 120 s; other routes keep 4000 and the client's timeout", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
   const seen = [];
-  const make = (reply) => () => ({ beta: { messages: { create: async (p, opts) => (seen.push([p.max_tokens, opts?.timeout]), reply) } } });
+  const make = (reply) => () => ({ beta: { messages: { create: async (p, opts) => (seen.push([p.max_tokens, opts?.timeout, p.tools?.[0]?.name]), reply) } } });
   await today(env, make(ok(dayReply())));
   await worker.cron(Date.UTC(2026, 11, 11, 8, 0), env, make(ok(dayReply())));
   await handle(post("/api/suggest", { dish: "pollo" }), env, make(ok(plan())));
-  assert.deepEqual(seen, [[8000, undefined], [8000, 120_000], [4000, undefined]]);
+  assert.deepEqual(seen, [[8000, undefined, undefined], [12000, 120_000, "web_search"], [4000, undefined, undefined]]); // only the cron searches
 });
 
 test("today: a cron at another hour makes the Argentine date's day: after 06:00 ART the open one, from 00:00 to 05:59 the one about to open", async (t) => {
@@ -1248,4 +1446,16 @@ test("plans: unknown keys are dropped and long text is cut, the same for suggest
   check(JSON.parse(env.db.prepare("SELECT plan FROM history").get().plan));
   const day = await (await today(env, fakeClient(ok(dayReply({ plan: big }))).make)).json();
   check(day.idea.plan);
+});
+
+test("today: the cron's day searches and keeps the idea's recipe sources", async (t) => {
+  t.mock.method(console, "log", () => {});
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const src = [{ title: "Paulina Cocina", url: "https://www.paulinacocina.net/empanadas" }];
+  const ai = seqClient(searched(dayReply({ recipe: withSources(src) }), [used, { ...hits, content: [page(src[0].url)] }]));
+  await worker.cron(Date.UTC(2026, 11, 11, 8, 0), env, ai.make);
+  assert.deepEqual(ai.calls[0].tools, [WEB_SEARCH]);
+  t.mock.timers.setTime(new Date("2026-12-11T12:00:00Z").getTime());
+  assert.deepEqual((await (await today(env)).json()).idea.recipe.sources, src);
 });
