@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle } from "../src/index.js";
-import { SYSTEM_PROMPT, RESPONSE_SCHEMA, validatePlan } from "../src/oven.js";
+import { SYSTEM_PROMPT, RESPONSE_SCHEMA, validatePlan, RECIPE_PROMPT, RECIPE_SCHEMA, READ_PROMPT, READ_SCHEMA } from "../src/oven.js";
 
 const CODE = "test-code";
 
@@ -33,6 +33,12 @@ function fakeClient(reply) {
   const make = () => ({ beta: { messages: { create: async (params) => (calls.push(params), reply) } } });
   return { calls, make };
 }
+// Fake client with one reply per call, in order.
+function seqClient(...replies) {
+  const calls = [];
+  const make = () => ({ beta: { messages: { create: async (params) => (calls.push(params), replies[calls.length - 1]) } } });
+  return { calls, make };
+}
 const ok = (p) => ({ stop_reason: "end_turn", content: [{ type: "thinking", thinking: "" }, { type: "text", text: JSON.stringify(p) }] });
 
 const req = (path, { method = "GET", body, code = CODE } = {}) =>
@@ -58,7 +64,7 @@ test("suggest: valid plan is saved and returned with id; request shape is right"
   assert.equal(res.status, 200);
   const out = await res.json();
   assert.equal(out.id, 1);
-  assert.deepEqual({ ...out, id: undefined }, { id: undefined, ...plan(), favorite: false, note: "" });
+  assert.deepEqual({ ...out, id: undefined }, { id: undefined, ...plan(), favorite: false, note: "", recipe: null, recipe_src: null });
 
   const row = env.db.prepare("SELECT * FROM history").get();
   assert.equal(row.dish, "pollo");
@@ -213,7 +219,7 @@ test("suggest: fresh:true replaces the plan in place, keeps id, favorite and not
   const newer = plan({ temp_c: 170 });
   const res = await handle(req("/api/suggest", { method: "POST", body: { dish: "lasaña", quantity: "Para 4", fresh: true } }), env, fakeClient(ok(newer)).make);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { id: 1, ...newer, favorite: true, note: "salió seca" });
+  assert.deepEqual(await res.json(), { id: 1, ...newer, favorite: true, note: "salió seca", recipe: null, recipe_src: null });
 
   const rows = env.db.prepare("SELECT * FROM history").all();
   assert.equal(rows.length, 1);
@@ -290,4 +296,284 @@ test("history: a re-asked (fresh) dish moves to the top of the list", async () =
   await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo", fresh: true } }), env, ai.make);
   const list = await (await handle(req("/api/history"), env)).json();
   assert.deepEqual(list.map((r) => r.dish), ["pollo", "pizza"]);
+});
+
+test("suggest: fresh:true with an id replaces that row, not the lookup winner with the same dish and quantity", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo", { favorite: true }); // id 1 wins the key lookup
+  insert(env, "pollo"); // id 2, the one on screen
+  const newer = plan({ temp_c: 170 });
+  const res = await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo", fresh: true, id: 2 } }), env, fakeClient(ok(newer)).make);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).id, 2);
+  const rows = env.db.prepare("SELECT id, plan FROM history ORDER BY id").all();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(JSON.parse(rows[0].plan), plan());
+  assert.deepEqual(JSON.parse(rows[1].plan), newer);
+});
+
+// --- Recipes (docs/design-features.md 5, 8, 11) ---
+
+const recipe = (steps = [{ text: "Al horno en la bandeja lisa.", oven: 0 }]) => ({
+  servings: "4 porciones",
+  ingredients: [{ qty: "1,5", unit: "kg", item: "pollo" }, { qty: "", unit: "", item: "Sal y pimienta" }],
+  steps: [{ text: "Salpimentá el pollo.", oven: null }, ...steps],
+});
+const mineBody = { dish: "Empanadas de atún", servings: "12 empanadas", ingredients: [" 12 tapas ", "", "2 latas de atún"], steps: ["Rehogá la cebolla.", "  "] };
+const post = (path, body) => req(path, { method: "POST", body });
+
+test("recipe: written once for the row's plan, stored as 'sonnet', answered from the row after that", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const ai = fakeClient(ok(recipe()));
+  let res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { recipe: recipe(), recipe_src: "sonnet" });
+  const p = ai.calls[0];
+  assert.deepEqual(p.system, [{ type: "text", text: RECIPE_PROMPT, cache_control: { type: "ephemeral" } }]);
+  assert.equal(p.output_config.format.schema, RECIPE_SCHEMA);
+  assert.equal(p.output_config.effort, "low");
+  assert.deepEqual(p.betas, ["server-side-fallback-2026-07-01"]);
+  assert.match(p.messages[0].content, /Comida: pollo[\s\S]*Plan del horno \(JSON\): \{/);
+
+  // Reintentar / second phone: no model call
+  res = await handle(post("/api/history/1/recipe"), env, ai.make);
+  assert.deepEqual((await res.json()).recipe, recipe());
+  assert.equal(ai.calls.length, 1);
+
+  const [row] = await (await handle(req("/api/history"), env)).json();
+  assert.deepEqual(row.recipe, recipe());
+  assert.equal(row.recipe_src, "sonnet");
+  assert.equal((await handle(post("/api/history/9/recipe"), env, ai.make)).status, 404);
+});
+
+test("recipe: bad oven indexes become null, lists and texts are cut to the spec's limits", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo"); // plan has 1 step
+  const long = {
+    servings: "x".repeat(50),
+    ingredients: Array.from({ length: 20 }, () => ({ qty: "1", unit: "g", item: "y".repeat(60) })),
+    steps: [{ text: "a", oven: 3 }, { text: "b", oven: 0 }, { text: "c", oven: 0 }, ...Array.from({ length: 10 }, () => ({ text: "z".repeat(120), oven: null }))],
+  };
+  const out = (await (await handle(post("/api/history/1/recipe"), env, fakeClient(ok(long)).make)).json()).recipe;
+  assert.equal(out.servings.length, 30);
+  assert.equal(out.ingredients.length, 14);
+  assert.equal(out.ingredients[0].item.length, 40);
+  assert.equal(out.steps.length, 8);
+  assert.deepEqual(out.steps.slice(0, 3).map((s) => s.oven), [null, 0, null]);
+  assert.equal(out.steps[3].text.length, 90);
+});
+
+test("recipe: model failure or wrong shape -> 502 with the tab's message, nothing stored", async () => {
+  for (const reply of [{ stop_reason: "refusal", content: [] }, ok({ servings: 1, ingredients: [], steps: [] }), ok({ ...recipe(), steps: [{ text: "x", oven: "0" }] })]) {
+    const env = fakeEnv();
+    insert(env, "pollo");
+    const res = await handle(post("/api/history/1/recipe"), env, fakeClient(reply).make);
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).error, "No pude armar la receta. Probá de nuevo.");
+    assert.equal(env.db.prepare("SELECT recipe FROM history").get().recipe, null);
+  }
+});
+
+test("recipe: an answer for a plan replaced meanwhile is not stored", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  // The other phone re-asks while the recipe is being written.
+  const make = () => ({ beta: { messages: { create: async () => {
+    env.db.prepare("UPDATE history SET plan = ?").run(JSON.stringify(plan({ temp_c: 170 })));
+    return ok(recipe());
+  } } } });
+  const res = await handle(post("/api/history/1/recipe"), env, make);
+  assert.equal(res.status, 409);
+  assert.equal(env.db.prepare("SELECT recipe FROM history").get().recipe, null);
+});
+
+test("suggest: fresh on a row with the assistant's recipe clears it; the cached answer carries recipe and recipe_src", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo", { favorite: true });
+  env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'sonnet'").run(JSON.stringify(recipe()));
+  const hit = await (await handle(post("/api/suggest", { dish: "pollo" }), env)).json();
+  assert.deepEqual(hit.recipe, recipe());
+  assert.equal(hit.recipe_src, "sonnet");
+
+  const ai = fakeClient(ok(plan({ temp_c: 170 })));
+  const out = await (await handle(post("/api/suggest", { dish: "pollo", fresh: true, id: 1 }), env, ai.make)).json();
+  assert.equal(out.recipe, null);
+  assert.equal(out.recipe_src, null);
+  assert.equal(out.favorite, true);
+  assert.doesNotMatch(ai.calls[0].messages[0].content, /receta de ellos/);
+  const row = env.db.prepare("SELECT recipe, recipe_src FROM history").get();
+  assert.deepEqual({ ...row }, { recipe: null, recipe_src: null });
+});
+
+test("history POST: their own recipe gets a plan from the model and is inserted saved, as 'mine'", async () => {
+  const env = fakeEnv();
+  insert(env, "empanadas de atún"); // same dish asked before: still a new row
+  const ai = fakeClient(ok(plan()));
+  const res = await handle(post("/api/history", mineBody), env, ai.make);
+  assert.equal(res.status, 200);
+  const row = await res.json();
+  assert.equal(row.id, 2);
+  assert.equal(row.dish, "Empanadas de atún");
+  assert.equal(row.quantity, "12 empanadas");
+  assert.equal(row.favorite, true);
+  assert.equal(row.recipe_src, "mine");
+  assert.deepEqual(row.recipe, { servings: "12 empanadas", ingredients: ["12 tapas", "2 latas de atún"], steps: ["Rehogá la cebolla."] });
+  assert.deepEqual(row.plan, plan());
+  assert.equal(row.dish_key, undefined);
+
+  const p = ai.calls[0];
+  assert.deepEqual(p.system, [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }]); // same cached prompt as /api/suggest
+  assert.equal(p.output_config.format.schema, RESPONSE_SCHEMA);
+  assert.match(p.messages[0].content, /Comida: Empanadas de atún\nCantidad: 12 empanadas[\s\S]*- 12 tapas\n- 2 latas de atún\nPasos:\n- Rehogá la cebolla\.$/);
+
+  const db = env.db.prepare("SELECT dish_key, quantity_key FROM history WHERE id = 2").get();
+  assert.deepEqual({ ...db }, { dish_key: "empanadas de atún", quantity_key: "12 empanadas" });
+});
+
+test("history POST: model failure stores nothing and answers the save message", async () => {
+  for (const reply of [{ stop_reason: "max_tokens", content: [] }, ok(plan({ program: "P99" }))]) {
+    const env = fakeEnv();
+    const res = await handle(post("/api/history", mineBody), env, fakeClient(reply).make);
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).error, "No pude guardar la receta. Probá de nuevo.");
+    assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 0);
+  }
+});
+
+test("history POST and edit: input limits -> 400 without calling the model", async () => {
+  const ai = fakeClient(ok(plan()));
+  const bad = [
+    [{ ...mineBody, dish: "  " }, "Ponele un título."],
+    [{ ...mineBody, ingredients: [" "], steps: [] }, "Falta al menos un ingrediente o un paso."],
+    [{ ...mineBody, dish: "x".repeat(121) }],
+    [{ ...mineBody, servings: "x".repeat(61) }],
+    [{ ...mineBody, servings: 12 }],
+    [{ ...mineBody, ingredients: "12 tapas" }],
+    [{ ...mineBody, ingredients: [1] }],
+    [{ ...mineBody, ingredients: ["x".repeat(4001)] }],
+    [{ ...mineBody, steps: Array(9000).fill("") }],
+    [{ ...mineBody, steps: ["x".repeat(8001)] }],
+  ];
+  for (const [body, error] of bad) {
+    const res = await handle(post("/api/history", body), fakeEnv(), ai.make);
+    assert.equal(res.status, 400, JSON.stringify(body).slice(0, 80));
+    if (error) assert.equal((await res.json()).error, error);
+  }
+  assert.equal(ai.calls.length, 0);
+});
+
+test("history edit: rewrites a 'mine' row's dish, quantity, keys and recipe, keeps the plan; 400 on other rows", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
+  insert(env, "pollo");
+  const ai = fakeClient(ok(plan({ temp_c: 170 })));
+  const res = await handle(post("/api/history/1", { dish: "Empanadas de atún y huevo", servings: "", ingredients: ["12 tapas"], steps: [] }), env, ai.make);
+  assert.equal(res.status, 200);
+  const row = await res.json();
+  assert.equal(row.dish, "Empanadas de atún y huevo");
+  assert.equal(row.quantity, "");
+  assert.deepEqual(row.recipe, { servings: "", ingredients: ["12 tapas"], steps: [] });
+  assert.deepEqual(row.plan, plan());
+  assert.equal(row.favorite, true);
+  assert.equal(ai.calls.length, 0);
+  assert.equal(env.db.prepare("SELECT dish_key FROM history WHERE id = 1").get().dish_key, "empanadas de atún y huevo");
+
+  assert.equal((await handle(post("/api/history/2", mineBody), env)).status, 400);
+  assert.equal((await handle(post("/api/history/9", mineBody), env)).status, 404);
+  assert.equal((await handle(post("/api/history/1", { ...mineBody, dish: "" }), env)).status, 400);
+  // favorite and note still work on any row
+  assert.equal((await (await handle(post("/api/history/2", { note: "ok" }), env)).json()).note, "ok");
+});
+
+test("suggest: their own recipe wins the lookup among saved rows; fresh on it sends the recipe and keeps it", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make); // id 1, theirs
+  insert(env, "empanadas de atún", { favorite: true }); // id 2, the assistant's, saved, newer
+  env.db.prepare("UPDATE history SET quantity = '12 empanadas', quantity_key = '12 empanadas', recipe = ?, recipe_src = 'sonnet' WHERE id = 2").run(JSON.stringify(recipe()));
+  insert(env, "empanadas de atún"); // id 3, newer, not saved, other quantity
+  const hit = await (await handle(post("/api/suggest", { dish: "Empanadas de atún", quantity: "12 empanadas" }), env)).json();
+  assert.equal(hit.id, 1);
+  assert.equal(hit.recipe_src, "mine");
+
+  const newer = plan({ temp_c: 190 });
+  const ai = fakeClient(ok(newer));
+  const out = await (await handle(post("/api/suggest", { dish: "Empanadas de atún", quantity: "12 empanadas", fresh: true, id: 1 }), env, ai.make)).json();
+  assert.equal(out.id, 1);
+  assert.deepEqual(out.steps, newer.steps);
+  assert.equal(out.recipe_src, "mine");
+  assert.deepEqual(out.recipe.ingredients, ["12 tapas", "2 latas de atún"]);
+  assert.match(ai.calls[0].messages[0].content, /receta de ellos[\s\S]*- 12 tapas[\s\S]*- Rehogá la cebolla\./);
+  assert.equal(env.db.prepare("SELECT recipe_src FROM history WHERE id = 1").get().recipe_src, "mine");
+  assert.equal(env.db.prepare("SELECT recipe_src FROM history WHERE id = 2").get().recipe_src, "sonnet"); // untouched
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 3);
+});
+
+test("suggest: fresh with a bad id -> 400; with a deleted id -> new row", async () => {
+  const ai = fakeClient(ok(plan()));
+  for (const id of [0, -1, 1.5, "2", 2 ** 53]) assert.equal((await handle(post("/api/suggest", { dish: "pollo", fresh: true, id }), fakeEnv(), ai.make)).status, 400, String(id));
+  assert.equal(ai.calls.length, 0);
+  const env = fakeEnv();
+  const out = await (await handle(post("/api/suggest", { dish: "pollo", fresh: true, id: 7 }), env, ai.make)).json();
+  assert.equal(out.id, 1);
+});
+
+const read = (body) => post("/api/recipe/read", body);
+const readOk = { status: "ok", dish: " Empanadas ", servings: "12", ingredients: ["12 tapas", " ", "atún"], steps: ["Armá."] };
+
+test("recipe read: text or photo into fields, nothing stored; the photo goes as a base64 image block before the text", async () => {
+  const env = fakeEnv();
+  const ai = seqClient(ok(readOk), ok(readOk));
+  let res = await handle(read({ text: "  Empanadas: 12 tapas, atún. Armá.  " }), env, ai.make);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { dish: "Empanadas", servings: "12", ingredients: ["12 tapas", "atún"], steps: ["Armá."] });
+  assert.deepEqual(ai.calls[0].system, [{ type: "text", text: READ_PROMPT, cache_control: { type: "ephemeral" } }]);
+  assert.equal(ai.calls[0].output_config.format.schema, READ_SCHEMA);
+  assert.match(ai.calls[0].messages[0].content, /^Texto de la receta:\nEmpanadas: 12 tapas, atún\. Armá\.$/);
+
+  res = await handle(read({ image: { media_type: "image/jpeg", data: "QUJD" } }), env, ai.make);
+  assert.equal(res.status, 200);
+  const [img, txt] = ai.calls[1].messages[0].content;
+  assert.deepEqual(img, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "QUJD" } });
+  assert.equal(txt.type, "text");
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 0);
+});
+
+test("recipe read: 'could not read' and 'not a recipe' are different 422s", async () => {
+  const cases = [
+    [ok({ ...readOk, status: "unreadable" }), 422, "No pude leer la receta. Probá con una foto más nítida o pegá el texto."],
+    [ok({ ...readOk, ingredients: [], steps: [" "] }), 422, "No pude leer la receta. Probá con una foto más nítida o pegá el texto."],
+    [ok({ ...readOk, status: "not_recipe" }), 422, "Eso no parece una receta. Probá con otra foto o pegá el texto."],
+    [{ stop_reason: "refusal", content: [] }, 502, "No pude leer la receta. Probá con una foto más nítida o pegá el texto."],
+  ];
+  for (const [reply, status, error] of cases) {
+    const res = await handle(read({ text: "algo" }), fakeEnv(), fakeClient(reply).make);
+    assert.equal(res.status, status);
+    assert.equal((await res.json()).error, error);
+  }
+});
+
+test("recipe read: what was read is cut to fit the review form", async () => {
+  const many = { ...readOk, dish: "d".repeat(200), ingredients: Array.from({ length: 80 }, (_, i) => "ing " + i), steps: ["s".repeat(5000), "t".repeat(5000)] };
+  const out = await (await handle(read({ text: "algo" }), fakeEnv(), fakeClient(ok(many)).make)).json();
+  assert.equal(out.dish.length, 120);
+  assert.equal(out.ingredients.length, 60);
+  assert.equal(out.steps.length, 1);
+});
+
+test("recipe read: input limits -> 400 without calling the model", async () => {
+  const ai = fakeClient(ok(readOk));
+  const bad = [
+    {},
+    { text: "   " },
+    { text: "x".repeat(8001) },
+    { text: "x", image: { media_type: "image/jpeg", data: "QUJD" } },
+    { image: { media_type: "image/svg+xml", data: "QUJD" } },
+    { image: { media_type: "image/jpeg", data: "data:image/jpeg;base64,QUJD" } },
+    { image: { media_type: "image/jpeg", data: "" } },
+    { image: { media_type: "image/jpeg", data: "A".repeat(4_000_004) } },
+    { image: "QUJD" },
+  ];
+  for (const body of bad) assert.equal((await handle(read(body), fakeEnv(), ai.make)).status, 400, JSON.stringify(body).slice(0, 60));
+  assert.equal(ai.calls.length, 0);
 });
