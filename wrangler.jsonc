@@ -11,6 +11,12 @@
     "directory": "./public/",
     "run_worker_first": ["/api/*"]
   },
+  // Rate limits (src/index.js `allowed`). namespace_id: any integer not used by another Worker on the account,
+  // or the counters are shared. Counted per Cloudflare location, which is fine for two people in one city.
+  "ratelimits": [
+    { "name": "MODEL_LIMIT", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } }, // every call that asks the model
+    { "name": "GATE_LIMIT", "namespace_id": "7302", "simple": { "limit": 60, "period": 60 } } // every /api request, per address, before the code check
+  ],
   "d1_databases": [
     {
       "binding": "DB",

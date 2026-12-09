@@ -681,6 +681,97 @@ test("history: unfavoriting a 'mine' row (spec 11.6: always saved)", async () =>
   const env = fakeEnv();
   await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
   const res = await handle(post("/api/history/1", { favorite: false }), env);
-  // documents current behavior: allowed. Flip to 400 if the spec requires 'mine' rows to stay saved.
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 400);
+  assert.equal(env.db.prepare("SELECT favorite FROM history WHERE id = 1").get().favorite, 1);
+  assert.equal((await handle(post("/api/history/1", { favorite: true, note: "rica" }), env)).status, 200);
+});
+
+test("suggest: fresh by id only re-asks the row when dish and quantity still match it (SQLite reuses a deleted newest id)", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(plan())).make);
+  await handle(post("/api/suggest", { dish: "pan" }), env, fakeClient(ok(plan())).make);
+  await handle(req("/api/history/2", { method: "DELETE" }), env);
+  const tarta = await (await handle(post("/api/suggest", { dish: "tarta" }), env, fakeClient(ok(plan({ temp_c: 180 }))).make)).json();
+  assert.equal(tarta.id, 2); // the id came back
+  // the phone still shows the old "pan" row 2 and asks again
+  const out = await (await handle(post("/api/suggest", { dish: "pan", fresh: true, id: 2 }), env, fakeClient(ok(plan({ temp_c: 220 }))).make)).json();
+  assert.notEqual(out.id, 2);
+  const row2 = env.db.prepare("SELECT dish, plan FROM history WHERE id = 2").get();
+  assert.equal(row2.dish, "tarta");
+  assert.equal(JSON.parse(row2.plan).steps[0].temp_c, 180);
+  // a body naming another dish never rewrites row 1
+  const other = await (await handle(post("/api/suggest", { dish: "flan", fresh: true, id: 1 }), env, fakeClient(ok(plan({ temp_c: 150 }))).make)).json();
+  assert.notEqual(other.id, 1);
+  assert.equal(env.db.prepare("SELECT dish FROM history WHERE id = 1").get().dish, "pollo");
+  assert.equal(JSON.parse(env.db.prepare("SELECT plan FROM history WHERE id = 1").get().plan).steps[0].temp_c, 200);
+});
+
+test("body size: over 5 MB -> 413 before parsing, with or without Content-Length", async () => {
+  const ai = fakeClient(ok(readOk));
+  const big = new Request("http://x/api/recipe/read", { method: "POST", headers: { "X-Hornero-Code": CODE, "Content-Length": "6000000" }, body: "{}" });
+  assert.equal((await handle(big, fakeEnv(), ai.make)).status, 413);
+  const huge = JSON.stringify({ text: "x".repeat(5_000_001) });
+  assert.equal((await handle(post("/api/recipe/read", huge), fakeEnv(), ai.make)).status, 413);
+  assert.equal(ai.calls.length, 0);
+  assert.equal((await handle(post("/api/recipe/read", "{not json"), fakeEnv(), ai.make)).status, 400);
+});
+
+test("recipe read: an oversized photo fails on size before the character check", async () => {
+  const res = await handle(read({ image: { media_type: "image/jpeg", data: "#".repeat(4_000_001) } }), fakeEnv(), fakeClient(ok(readOk)).make);
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, "La foto es muy grande.");
+});
+
+test("history POST: a line with newlines inside is stored as one line", async () => {
+  const env = fakeEnv();
+  const out = await (await handle(post("/api/history", { dish: "Pan", ingredients: ["harina\n\n500 g", " agua\t tibia "], steps: ["Amasá\r\nbien."] }), env, fakeClient(ok(plan())).make)).json();
+  assert.deepEqual(out.recipe.ingredients, ["harina 500 g", "agua tibia"]);
+  assert.deepEqual(out.recipe.steps, ["Amasá bien."]);
+});
+
+test("unhandled error: only the error name is logged, never its message", async () => {
+  const env = fakeEnv();
+  env.DB = { prepare: () => { throw new TypeError("secret detail from the request"); } };
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a.join(" "));
+  try {
+    assert.equal((await handle(req("/api/history"), env)).status, 500);
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(logged, ["unhandled TypeError"]);
+});
+
+// Workers Rate Limiting stand-in: `limit` allowed calls per key.
+const limiter = (limit) => {
+  const used = new Map(), keys = [];
+  return { keys, limit: async ({ key }) => (keys.push(key), used.set(key, (used.get(key) ?? 0) + 1), { success: used.get(key) <= limit }) };
+};
+
+test("rate limit: the model routes share one limit -> 429 in Spanish; other routes and no binding are not limited", async () => {
+  const env = { ...fakeEnv(), MODEL_LIMIT: limiter(2) };
+  const ai = fakeClient(ok(plan()));
+  assert.equal((await handle(post("/api/suggest", { dish: "pollo" }), env, ai.make)).status, 200);
+  assert.equal((await handle(read({ text: "receta" }), env, fakeClient(ok(readOk)).make)).status, 200);
+  for (const r of [post("/api/suggest", { dish: "pan" }), read({ text: "x" }), post("/api/history", mineBody), post("/api/history/1/recipe")]) {
+    const res = await handle(r, env, ai.make);
+    assert.equal(res.status, 429);
+    assert.match((await res.json()).error, /pedidos/);
+  }
+  assert.equal(ai.calls.length, 1);
+  assert.equal((await handle(req("/api/history"), env)).status, 200);
+  assert.equal((await handle(post("/api/history/1", { note: "x" }), env)).status, 200);
+  const free = fakeEnv(); // no binding: no limit
+  for (let i = 0; i < 5; i++) assert.equal((await handle(post("/api/suggest", { dish: "p" + i }), free, ai.make)).status, 200);
+});
+
+test("rate limit: the gate is limited per address before the code is compared, so a right guess also waits", async () => {
+  const env = { ...fakeEnv(), GATE_LIMIT: limiter(2) };
+  const at = (ip, code) => new Request("http://x/api/history", { headers: { "X-Hornero-Code": code, "CF-Connecting-IP": ip } });
+  assert.equal((await handle(at("1.1.1.1", "nope"), env)).status, 401);
+  assert.equal((await handle(at("1.1.1.1", "nope2"), env)).status, 401);
+  assert.equal((await handle(at("1.1.1.1", CODE), env)).status, 429);
+  assert.equal((await handle(at("2.2.2.2", CODE), env)).status, 200);
+  assert.deepEqual([...new Set(env.GATE_LIMIT.keys)], ["1.1.1.1", "2.2.2.2"]);
 });

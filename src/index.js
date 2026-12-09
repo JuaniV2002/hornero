@@ -16,13 +16,23 @@ async function sameSecret(given, expected) {
   return diff === 0;
 }
 
+const BODY_MAX = 5_000_000; // a 1600 px JPEG in base64 is well under; anything bigger is not from the app
+
+// The JSON object sent, or a Response with the error.
 async function readBody(request) {
+  if (Number(request.headers.get("Content-Length")) > BODY_MAX) return fail(413, "El pedido es muy grande.");
+  let text;
   try {
-    const body = await request.json();
-    return body && typeof body === "object" && !Array.isArray(body) ? body : null;
+    text = await request.text();
   } catch {
-    return null;
+    return fail(400, "Pedido inválido.");
   }
+  if (text.length > BODY_MAX) return fail(413, "El pedido es muy grande.");
+  try {
+    const body = JSON.parse(text);
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
+  } catch {}
+  return fail(400, "Pedido inválido.");
 }
 
 // Keys are internal (cache lookup only); the API never returns them.
@@ -81,7 +91,7 @@ const planAsk = (dish, quantity, recipe, note = "") =>
 
 async function suggest(request, env, makeClient) {
   const body = await readBody(request);
-  if (!body) return fail(400, "Pedido inválido.");
+  if (body instanceof Response) return body;
   const dish = clean(body.dish);
   const quantity = clean(body.quantity);
   if (!dish) return fail(400, "Decime qué vas a cocinar.");
@@ -94,14 +104,18 @@ async function suggest(request, env, makeClient) {
   // `fresh: true` asks again and replaces the row on screen (`id`), keeping its id, favorite and note:
   // two rows can share dish and quantity (theirs and the assistant's), so the keys alone can pick the wrong one.
   const dishKey = key(dish), quantityKey = key(quantity);
-  const prev =
+  // The id must still name this dish: a deleted newest id is reused by the next insert (no AUTOINCREMENT).
+  const byId =
     body.fresh === true && body.id != null
-      ? await env.DB.prepare("SELECT * FROM history WHERE id = ?").bind(body.id).first()
-      : await env.DB.prepare(
+      ? await env.DB.prepare("SELECT * FROM history WHERE id = ? AND dish_key = ? AND quantity_key = ?").bind(body.id, dishKey, quantityKey).first()
+      : null;
+  const prev =
+    byId ??
+    (await env.DB.prepare(
           "SELECT * FROM history WHERE dish_key = ? AND quantity_key = ? ORDER BY favorite DESC, recipe_src IS 'mine' DESC, id DESC LIMIT 1"
         )
           .bind(dishKey, quantityKey)
-          .first();
+          .first());
   if (prev && body.fresh !== true) {
     const { id, plan, favorite, note, recipe, recipe_src } = toRow(prev);
     return json({ id, ...plan, cached: true, favorite, note, recipe, recipe_src });
@@ -142,7 +156,7 @@ function parseMine(body) {
   if (typeof (body.servings ?? "") !== "string" || servings.length > 60) return fail(400, "El rinde es muy largo (máximo 60 caracteres).");
   const lines = (v, max) => {
     if (!Array.isArray(v) || v.length > max || !v.every((l) => typeof l === "string") || v.join("\n").length > max) return null;
-    return v.map((l) => l.trim()).filter(Boolean).slice(0, 60);
+    return v.map((l) => clean(l)).filter(Boolean).slice(0, 60);
   };
   const ingredients = lines(body.ingredients ?? [], 4000);
   const steps = lines(body.steps ?? [], 8000);
@@ -155,7 +169,7 @@ function parseMine(body) {
 // Always a new row, even for a dish already asked: their recipe is a different thing from the assistant's.
 async function addRecipe(request, env, makeClient) {
   const body = await readBody(request);
-  if (!body) return fail(400, "Pedido inválido.");
+  if (body instanceof Response) return body;
   const mine = parseMine(body);
   if (mine instanceof Response) return mine;
   const { dish, recipe } = mine;
@@ -199,7 +213,7 @@ const IMAGE_MAX = 4_000_000; // base64 chars, about 3 MB; the phone sends a ~160
 // Pasted text or a photo into the review form's fields. Stores nothing.
 async function readRecipe(request, env, makeClient) {
   const body = await readBody(request);
-  if (!body) return fail(400, "Pedido inválido.");
+  if (body instanceof Response) return body;
   const { text, image } = body;
   let content;
   if (typeof text === "string" && image === undefined) {
@@ -209,8 +223,8 @@ async function readRecipe(request, env, makeClient) {
     content = `Texto de la receta:\n${t}`;
   } else if (text === undefined && image && typeof image === "object") {
     const { media_type, data } = image;
+    if (typeof data === "string" && data.length > IMAGE_MAX) return fail(400, "La foto es muy grande.");
     if (!IMAGE_TYPES.includes(media_type) || typeof data !== "string" || !data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return fail(400, "Esa foto no sirve. Probá con otra.");
-    if (data.length > IMAGE_MAX) return fail(400, "La foto es muy grande.");
     content = [{ type: "image", source: { type: "base64", media_type, data } }, { type: "text", text: "Esta es la foto de la receta." }];
   } else return fail(400, "Pedido inválido.");
 
@@ -245,10 +259,14 @@ async function listHistory(env) {
 
 async function updateHistory(request, env, id) {
   const body = await readBody(request);
-  if (!body) return fail(400, "Pedido inválido.");
+  if (body instanceof Response) return body;
   if (["dish", "servings", "ingredients", "steps"].some((k) => k in body)) return await editRecipe(env, id, body);
   const { favorite, note } = body;
   if (favorite !== undefined && typeof favorite !== "boolean") return fail(400, "favorite tiene que ser true o false.");
+  if (favorite === false) {
+    const prev = await env.DB.prepare("SELECT recipe_src FROM history WHERE id = ?").bind(id).first();
+    if (prev?.recipe_src === "mine") return fail(400, "Tus recetas quedan siempre guardadas."); // spec 11.6
+  }
   if (note !== undefined && (typeof note !== "string" || note.length > 500)) return fail(400, "La nota tiene que ser texto de hasta 500 caracteres.");
 
   // NULL keeps the current value, so only the fields sent change.
@@ -281,16 +299,25 @@ async function deleteHistory(env, id) {
   return row ? json({ id: row.id }) : fail(404, "No existe esa entrada.");
 }
 
+// Workers Rate Limiting binding; none bound (tests, local dev without it) means no limit.
+const allowed = async (limiter, key) => !limiter || (await limiter.limit({ key })).success;
+const TOO_MANY = "Demasiados pedidos seguidos. Esperá un minuto y probá de nuevo.";
+
 const makeAnthropic = (e) => new Anthropic({ apiKey: e.ANTHROPIC_API_KEY, timeout: 50_000, maxRetries: 0 }); // one attempt: a retry bills twice and can outlast the page's 60 s abort
 
 export async function handle(request, env, makeClient = makeAnthropic) {
   try {
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith("/api/")) return fail(404, "No encontrado.");
+    // Counted before the compare, so a right guess waits too; per address, sized above two people's normal use.
+    if (!(await allowed(env.GATE_LIMIT, request.headers.get("CF-Connecting-IP") ?? "unknown"))) return fail(429, TOO_MANY);
     if (!(await sameSecret(request.headers.get("X-Hornero-Code"), env.HORNERO_CODE))) return fail(401, "Código incorrecto.");
 
     // `return await` so a rejected handler lands in the catch below.
     const { method } = request;
+    const model =
+      method === "POST" && (pathname === "/api/suggest" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
+    if (model && !(await allowed(env.MODEL_LIMIT, "model"))) return fail(429, TOO_MANY); // one key: two people share one bill
     if (pathname === "/api/suggest" && method === "POST") return await suggest(request, env, makeClient);
     if (pathname === "/api/history" && method === "GET") return await listHistory(env);
     if (pathname === "/api/history" && method === "POST") return await addRecipe(request, env, makeClient);
@@ -302,7 +329,7 @@ export async function handle(request, env, makeClient = makeAnthropic) {
     if (match && method === "DELETE") return await deleteHistory(env, Number(match[1]));
     return fail(404, "No encontrado.");
   } catch (err) {
-    console.error("unhandled", err?.name, err?.message); // never request or response bodies
+    console.error("unhandled", err?.name); // the message can quote request data
     return fail(500, "Algo falló. Probá de nuevo.");
   }
 }
