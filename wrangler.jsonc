@@ -2,6 +2,9 @@
   "name": "hornero",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
+  // API calls hop to D1 (ENAM) and Anthropic (US) several times per request: run the Worker near them, not in Buenos Aires.
+  // Static assets are unaffected (still served from the nearest edge).
+  "placement": { "mode": "smart" },
   "assets": {
     "directory": "./public/",
     "run_worker_first": ["/api/*"]
