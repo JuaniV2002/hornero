@@ -19,8 +19,8 @@ export const PROGRAMS = {
 };
 
 export const POSITIONS = ["A", "B", "C", "D"]; // A = arriba, D = abajo
-// shortcut: 280 is the max in the manual's table; 30 is a guess for the min (P14 defrost runs low). Confirm on the panel.
-export const TEMP_MIN = 30;
+// 50 checked on the oven panel; 280 is the max in the manual's table.
+export const TEMP_MIN = 50;
 export const TEMP_MAX = 280;
 export const TIME_MAX = 300;
 
@@ -50,7 +50,7 @@ ${programList}
 
 Niveles de altura: 4 posiciones, A (arriba) a D (abajo).
 Accesorios: 1 bandeja lisa, 1 bandeja acanalada, 2 rejillas, espada de spiedo con soporte.
-Temperatura: por defecto 180 °C, máximo 280 °C. Tiempo de cocción: por defecto 45 min, máximo 300 min.
+Temperatura: por defecto 180 °C, mínimo 50 °C, máximo 280 °C. Tiempo de cocción: por defecto 45 min, máximo 300 min.
 Cómo se usa: ☰ para elegir programa, ∧∨ para moverse, OK para confirmar; luego ∧∨ para la temperatura y OK; ⏻ para arrancar. El reloj fija el tiempo de cocción (el horno se apaga solo al terminar). Se puede cambiar programa, temperatura o tiempo durante la cocción, siempre confirmando con OK. Las rejillas se colocan antes de prender.
 
 # Tabla de cocción del manual (referencia; no dice qué programa usar)

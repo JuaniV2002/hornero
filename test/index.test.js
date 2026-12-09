@@ -78,6 +78,7 @@ test("suggest: valid plan is saved and returned with id; request shape is right"
 for (const [name, reply] of [
   ["invalid program", ok(plan({ program: "P99" }))],
   ["temp out of range", ok(plan({ temp_c: 500 }))],
+  ["temp below oven min (50)", ok(plan({ temp_c: 40 }))],
   ["spiedo on a program without spiedo", ok(plan({ accessory: "spiedo" }))],
   ["refusal", { stop_reason: "refusal", content: [] }],
   ["max_tokens", { stop_reason: "max_tokens", content: [{ type: "text", text: '{"dish":' }] }],
