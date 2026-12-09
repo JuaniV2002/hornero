@@ -200,7 +200,7 @@ li:last-child>.row{border-bottom:0}
 .row .info{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:3px;font-size:14px;color:var(--ink-2)}
 .pill{padding:1px 7px;border:1px solid #CDBE93;border-radius:10px;background:#FFFBEA;font:700 13px/1.4 var(--f-ui);color:var(--ink);box-shadow:inset 0 1px 0 #fff}
 .row .hand{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:16.5px;line-height:1.35;margin-top:3px}
-.row .go{font-size:24px;color:#A8966F;text-align:right;line-height:1}
+.go{font-size:24px;line-height:1;color:#A8966F;text-align:right}
 .blank{padding:22px 18px 22px 60px;color:var(--ink-2)}
 .blank .btn{margin-top:12px}
 
@@ -213,6 +213,44 @@ li:last-child>.row{border-bottom:0}
 .tab svg{width:26px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .tab[aria-current]{color:#FFF6E2;background:rgba(40,18,4,.3);box-shadow:inset 0 1px 4px rgba(30,10,0,.55),0 1px 0 rgba(255,255,255,.14)}
 .tab:focus-visible,.back:focus-visible{outline-color:#FFE9B8}
+
+/* Cuaderno: the "Agregar receta" line. Add and edit forms */
+.row.add{min-height:52px;color:var(--ink-2)}
+.row .plus{justify-self:center;font:700 27px/1 var(--f-display)}
+.err+.form{margin-top:12px}
+.form .field{margin:6px 0 14px}
+.form textarea.field{resize:vertical}
+.form .btn-main{margin-top:4px}
+#v-rnew .sub,#v-redit .sub{margin:6px 0 16px}
+.or{margin:12px 0;text-align:center;color:var(--ink-2)}
+.file:focus-within{outline:3px solid var(--blue);outline-offset:2px}
+.page{--mx:38px;--lh:32px;--ry:13px;margin:16px 0;padding:16px 14px 32px calc(var(--mx) + 16px);line-height:32px}
+.page h2{font:700 20px/32px var(--f-display)}
+.page ul+h2,.page ol+h2{margin-top:32px}
+.page ol{margin:0;padding:0;list-style:none;counter-reset:paso}
+.page ol li{position:relative;counter-increment:paso}
+.page ol li::before{content:counter(paso);position:absolute;left:calc(-16px - var(--mx));width:var(--mx);text-align:center;font:700 18px/32px var(--f-display);color:var(--ink-2)}
+
+/* Cocinar: chip to a dish already in Recetas */
+.using{display:flex;align-items:center;min-height:48px;margin-top:-16px}
+.chip{position:relative;display:inline-flex;align-items:center;max-width:100%;height:30px;padding:0 4px 0 11px;border:1px solid #CDBE93;border-radius:15px;background:#FFFBEA;font-size:15px;box-shadow:inset 0 1px 0 #fff}
+.chip::after{content:"";position:absolute;inset:-8px 0}
+.chip>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .go{flex:none;width:20px;font-size:20px;text-align:center}
+
+/* Plan: two tabs and the recipe page */
+#v-plan .seg{margin:12px 0 14px}
+#v-plan:has(#pt-oven:checked) #plan-recipe,#v-plan:has(#pt-recipe:checked) #plan-oven{display:none}
+#plan-oven .meta{margin-top:0}
+#plan-recipe{margin-bottom:16px}
+#plan-recipe .meta{margin:0 0 12px}
+#plan-recipe .page{margin:0 0 16px}
+#recipe-retry{margin-top:12px}
+.slip{display:flex;align-items:center;gap:10px;width:100%;height:52px;margin:6px 0;padding:0 8px 0 12px;border:1px solid #D8CBA9;border-radius:6px;background:var(--card);
+  line-height:1.2;text-align:left;box-shadow:inset 0 1px 0 #fff,0 1px 2px rgba(var(--shade),.25)}
+.slip:active{background:#F6F0DD}
+.slip b{flex:none;font:700 25px/1 var(--f-display)}
+.slip b+span{flex:1;min-width:0;font-weight:700;font-size:15.5px}
 
 #toast{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));z-index:6;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);
   padding:10px 16px;border-radius:20px;background:rgba(43,27,16,.93);color:#fff;font-size:15px;text-align:center;
@@ -264,6 +302,9 @@ li:last-child>.row{border-bottom:0}
     <form class="pad ruled ask" id="ask" novalidate>
       <h1 tabindex="-1"><label for="dish">¿Qué cocinamos hoy?</label></h1>
       <input class="field" id="dish" name="dish" type="text" placeholder="Ej.: pollo con papas" autocomplete="off" enterkeyhint="go" maxlength="120" required>
+      <p class="using" id="using" hidden>
+        <button class="chip" type="button" id="using-btn"><span>En tus recetas: <b></b></span><span class="go" aria-hidden="true">›</span></button>
+      </p>
       <label class="lbl" for="qty">Cantidad (opcional)</label>
       <input class="field" id="qty" name="quantity" type="text" placeholder="Ej.: para 4, o 1 kg" autocomplete="off" enterkeyhint="go" maxlength="60">
       <button class="btn btn-main btn-wide" id="ask-btn">Ver cómo hornearlo</button>
@@ -282,12 +323,30 @@ li:last-child>.row{border-bottom:0}
 
   <section id="v-plan" hidden>
     <h1 class="title" id="plan-dish" tabindex="-1"></h1>
-    <div class="meta sub" id="plan-meta"></div>
-    <div id="plan-steps"></div>
-    <aside class="pad tip" id="plan-tip">
-      <h3>Consejo</h3>
-      <p id="plan-tip-text"></p>
-    </aside>
+    <div class="seg" id="plan-tabs" role="radiogroup" aria-label="Qué ver">
+      <input class="sr" type="radio" name="pt" id="pt-oven" checked><label for="pt-oven">En el horno</label>
+      <input class="sr" type="radio" name="pt" id="pt-recipe"><label for="pt-recipe">Receta</label>
+    </div>
+    <div id="plan-oven">
+      <div class="meta sub" id="plan-meta"></div>
+      <div id="plan-steps"></div>
+      <aside class="pad tip" id="plan-tip">
+        <h3>Consejo</h3>
+        <p id="plan-tip-text"></p>
+      </aside>
+    </div>
+    <div id="plan-recipe">
+      <div class="ficha wait" id="recipe-wait" role="status" hidden>
+        <h2>Armando la receta</h2>
+        <span class="sr">Armando la receta. Tarda unos segundos.</span>
+        <p class="rot" aria-hidden="true"><span>Calculando las cantidades…</span><span>Ordenando los pasos…</span><span>Acomodándola al plan del horno…</span><span>Ya casi…</span></p>
+      </div>
+      <p class="err" id="recipe-err" role="alert" hidden></p>
+      <button class="btn btn-wide" type="button" id="recipe-retry" hidden>Reintentar</button>
+      <div class="meta sub" id="recipe-meta" hidden></div>
+      <article class="pad ruled page" id="recipe-page" hidden></article>
+      <button class="btn btn-wide" type="button" id="recipe-edit" hidden>Editar receta</button>
+    </div>
     <div id="plan-own">
       <section class="pad ruled note" id="note-sec">
         <h3>Nota</h3>
@@ -304,7 +363,7 @@ li:last-child>.row{border-bottom:0}
         <div class="acts" id="note-acts"><button class="btn" type="button" id="note-edit">Agregar nota</button></div>
       </section>
       <button class="btn btn-wide" type="button" id="fav" aria-pressed="false">
-        <svg aria-hidden="true"><use href="#i-star"/></svg><span id="fav-txt">Guardar en favoritos</span>
+        <svg aria-hidden="true"><use href="#i-star"/></svg><span id="fav-txt">Guardar en recetas</span>
       </button>
       <button class="quiet" type="button" id="again" hidden>¿No te convence? Pedir otra sugerencia</button>
       <button class="quiet" type="button" id="del">Borrar del cuaderno</button>
@@ -315,11 +374,57 @@ li:last-child>.row{border-bottom:0}
     <div class="book-head">
       <h1 class="title" tabindex="-1">Cuaderno</h1>
       <div class="seg" role="radiogroup" aria-label="Qué mostrar">
-        <input class="sr" type="radio" name="f" id="f-all" value="" checked><label for="f-all">Todo</label>
-        <input class="sr" type="radio" name="f" id="f-fav" value="fav"><label for="f-fav">Favoritos</label>
+        <input class="sr" type="radio" name="f" id="f-fav" value="fav" checked><label for="f-fav">Recetas</label>
+        <input class="sr" type="radio" name="f" id="f-all" value=""><label for="f-all">Historial</label>
       </div>
     </div>
     <div class="pad book" id="book"></div>
+  </section>
+
+  <section id="v-rnew" hidden>
+    <h1 class="title" tabindex="-1">Receta nueva</h1>
+    <p class="sub">Pegá el texto o usá una foto. Antes de guardar la revisás.</p>
+    <p class="err" id="rnew-err" role="alert" hidden></p>
+    <form class="pad form" id="rnew" novalidate>
+      <label class="lbl" for="rtext">Texto de la receta</label>
+      <textarea class="field" id="rtext" rows="6" maxlength="8000" placeholder="Pegala como esté: ingredientes y pasos."></textarea>
+      <button class="btn btn-main btn-wide" id="rnew-go">Leer receta</button>
+    </form>
+    <p class="or" id="rnew-or">o</p>
+    <label class="btn btn-wide file" id="rnew-file">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3.5L9 6h6l1.5 2H20v11H4z"/><circle cx="12" cy="13.2" r="3.2"/></svg>
+      Usar una foto
+      <input class="sr" type="file" accept="image/*" id="rphoto">
+    </label>
+    <button class="quiet" type="button" id="rnew-hand">Escribirla a mano</button>
+    <div class="ficha wait" id="rnew-wait" role="status" hidden>
+      <h2>Leyendo la receta</h2>
+      <span class="sr">Leyendo la receta. Tarda unos segundos.</span>
+      <p class="rot" aria-hidden="true"><span>Mirando lo que mandaste…</span><span>Separando los ingredientes…</span><span>Ordenando los pasos…</span><span>Ya casi…</span></p>
+    </div>
+  </section>
+
+  <section id="v-redit" hidden>
+    <h1 class="title" id="redit-title" tabindex="-1">Revisá la receta</h1>
+    <p class="sub">Corregí lo que haga falta. Un ingrediente o un paso por renglón.</p>
+    <form class="pad form" id="redit" novalidate>
+      <label class="lbl" for="r-title">Título</label>
+      <input class="field" id="r-title" type="text" maxlength="120" autocomplete="off" required>
+      <label class="lbl" for="r-yield">Rinde (opcional)</label>
+      <input class="field" id="r-yield" type="text" maxlength="60" autocomplete="off" placeholder="Ej.: 12 empanadas, o para 4">
+      <label class="lbl" for="r-ing">Ingredientes</label>
+      <textarea class="field" id="r-ing" rows="7" maxlength="4000"></textarea>
+      <label class="lbl" for="r-steps">Pasos</label>
+      <textarea class="field" id="r-steps" rows="8" maxlength="8000"></textarea>
+      <button class="btn btn-main btn-wide" id="redit-save">Guardar receta</button>
+      <p class="err" id="redit-err" role="alert" hidden></p>
+    </form>
+    <button class="quiet" type="button" id="redit-drop">Descartar</button>
+    <div class="ficha wait" id="redit-wait" role="status" hidden>
+      <h2>Guardando la receta</h2>
+      <span class="sr">Guardando la receta y armando el plan del horno. Tarda unos segundos.</span>
+      <p class="rot" aria-hidden="true"><span>Anotando la receta…</span><span>Viendo cómo va al horno…</span><span>Eligiendo el programa…</span><span>Ya casi…</span></p>
+    </div>
   </section>
 </main>
 
@@ -365,13 +470,21 @@ li:last-child>.row{border-bottom:0}
 'use strict';
 /* API contract this page codes against (the backend is built to match):
    every request sends X-Hornero-Code; any 401 clears the stored code and shows the gate.
-   POST /api/suggest {dish, quantity, fresh?} -> the plan at top level plus {id, favorite, note}: {id, dish, assumption, steps[], tip, favorite, note}, or {error}.
+   POST /api/suggest {dish, quantity, fresh?, id?} -> the plan at top level plus {id, favorite, note, recipe, recipe_src}:
+                                          {id, dish, assumption, steps[], tip, favorite, note, recipe, recipe_src}, or {error}.
                                           If the same dish+quantity was asked before it answers from history, adding
-                                          {cached: true}; fresh: true forces a new answer that replaces that row's plan (same id).
-   GET  /api/history                   -> [{id, dish, quantity, plan, favorite, note, created_at}], newest first.
-                                          plan may be an object or a JSON string; favorite may be 0/1;
+                                          {cached: true}; fresh: true with the row's id forces a new answer that replaces that row's plan (same id).
+   GET  /api/history                   -> [{id, dish, quantity, plan, favorite, note, recipe, recipe_src, created_at}], newest first.
+                                          plan and recipe may be objects or JSON strings; favorite may be 0/1;
                                           created_at may be ISO, "YYYY-MM-DD HH:MM:SS" (read as UTC) or epoch.
+                                          recipe is null or {servings, ingredients[], steps[]}: from the assistant (recipe_src 'sonnet')
+                                          ingredients are {qty, unit, item} and steps {text, oven: plan step index | null};
+                                          their own (recipe_src 'mine') are plain strings, and the dish is their title.
    POST /api/history/:id {favorite?, note?} -> any 2xx; the body is ignored.
+   POST /api/history/:id {dish, servings, ingredients[], steps[]} -> edits their own recipe; answers the row.
+   POST /api/history {dish, servings, ingredients[], steps[]} -> saves their own recipe, with an oven plan; answers the row.
+   POST /api/history/:id/recipe        -> {recipe, recipe_src}: the assistant's recipe for that row's plan, made once and kept.
+   POST /api/recipe/read {text} | {image: {media_type, data}} -> {dish, servings, ingredients[], steps[]} read from it, not saved.
    DELETE /api/history/:id             -> any 2xx; the body is ignored.
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
@@ -405,6 +518,7 @@ const KEY = 'hornero_code';
 const CACHE = 'hornero_history'; // last history, so the notebook paints before the network answers
 const DEMO = new URLSearchParams(location.search).has('demo');
 const $ = (id) => document.getElementById(id);
+const key = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC'); // same as the server's cache key
 const h = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -425,7 +539,8 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
   let res;
   // the server gives up on the assistant before this; past it the phone would just spin
   const ctl = new AbortController();
-  const timer = path === '/api/suggest' ? setTimeout(() => ctl.abort(), 60000) : 0;
+  const slow = method === 'POST' && /^\/api\/(suggest|recipe\/read|history(\/\d+\/recipe)?)$/.test(path); // the calls that wait on the assistant
+  const timer = slow ? setTimeout(() => ctl.abort(), 60000) : 0;
   try {
     res = await fetch(path, {
       method,
@@ -456,8 +571,14 @@ function toRow(r) {
   let plan = r && r.plan;
   if (typeof plan === 'string') { try { plan = JSON.parse(plan); } catch { plan = null; } }
   if (!plan || !Array.isArray(plan.steps)) return null;
-  return { id: r.id, dish: String(r.dish ?? ''), quantity: String(r.quantity ?? ''), plan, favorite: !!r.favorite, note: String(r.note ?? ''), created_at: r.created_at };
+  let recipe = r.recipe;
+  if (typeof recipe === 'string') { try { recipe = JSON.parse(recipe); } catch { recipe = null; } }
+  if (!recipe || !Array.isArray(recipe.ingredients) || !Array.isArray(recipe.steps)) recipe = null;
+  return { id: r.id, dish: String(r.dish ?? ''), quantity: String(r.quantity ?? ''), plan, favorite: !!r.favorite, note: String(r.note ?? ''),
+    recipe, recipe_src: recipe ? r.recipe_src ?? null : null, created_at: r.created_at };
 }
+// Their own recipe keeps the title they wrote; the rest show the assistant's name for the dish.
+const title = (r) => (r.recipe_src === 'mine' ? r.dish : r.plan.dish || r.dish) || 'Plato';
 
 async function loadHistory() {
   const data = await api('/api/history');
@@ -468,12 +589,16 @@ async function loadHistory() {
 }
 
 /* Views */
-let bookY = 0; // notebook scroll, restored when coming back from a plan
+let bookY = 0; // notebook scroll, restored when coming back from a plan or an added recipe
+let editRow = null; // the row whose recipe v-redit is editing; null while adding a new one
 function show(view, back) {
-  for (const v of ['gate', 'home', 'plan', 'book']) $('v-' + v).hidden = v !== view;
+  if (!$('v-book').hidden && view !== 'book') bookY = scrollY;
+  for (const v of ['gate', 'home', 'plan', 'book', 'rnew', 'redit']) $('v-' + v).hidden = v !== view;
   $('tabs').hidden = view === 'gate';
-  $('back').hidden = view !== 'plan';
-  const tab = view === 'plan' ? from : view;
+  const form = view === 'rnew' || view === 'redit';
+  $('back').hidden = view !== 'plan' && !form;
+  $('back').textContent = view === 'redit' && editRow ? 'Volver' : form || from === 'book' ? 'Cuaderno' : 'Cocinar';
+  const tab = view === 'plan' || (view === 'redit' && editRow) ? from : form ? 'book' : view;
   for (const t of document.querySelectorAll('.tab')) {
     if (t.dataset.go === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   }
@@ -552,20 +677,19 @@ function summary(steps) {
   return (steps.length === 1 ? '1 paso' : steps.length + ' pasos') + ', ' + cook + ' min de horno' + (pre ? ' más ' + pre + ' de precalentado' : '') + '.';
 }
 
-function openPlan(row, origin, cached) {
-  if (origin === 'book') bookY = scrollY;
+function openPlan(row, origin, cached, onRecipe) {
   current = row;
   from = origin;
-  $('back').textContent = origin === 'book' ? 'Cuaderno' : 'Cocinar';
   const plan = row.plan, steps = plan.steps;
-  $('plan-dish').textContent = plan.dish || row.dish || 'Plato';
+  $('plan-dish').textContent = title(row);
 
   const meta = $('plan-meta');
   meta.replaceChildren();
   if (row.quantity) meta.append(h('p', '', 'Cantidad: ' + row.quantity));
   if (plan.assumption) meta.append(h('p', '', plan.assumption));
   const saved = cached || origin === 'book';
-  if (saved) meta.append(h('p', 'from', 'De tu cuaderno'));
+  if (row.recipe_src === 'mine') meta.append(h('p', 'from', 'Con tu receta'));
+  else if (saved) meta.append(h('p', 'from', 'De tu cuaderno'));
   if (steps.length) meta.append(h('p', 'sum', summary(steps)));
 
   const box = $('plan-steps');
@@ -583,16 +707,116 @@ function openPlan(row, origin, cached) {
   $('again').hidden = !saved; // asks the assistant again and replaces this saved plan
   // a saved note is the first thing to read before cooking it again
   if (row.note) box.before($('note-sec')); else $('plan-own').prepend($('note-sec'));
-  $('plan-own').hidden = row.id == null;
+  $('plan-own').hidden = $('plan-tabs').hidden = row.id == null; // no row, nowhere to keep a recipe
+  $('pt-oven').checked = !onRecipe;
+  $('pt-recipe').checked = !!onRecipe;
+  $('fav').hidden = row.recipe_src === 'mine'; // always in Recetas; the way out is deleting it
   paintFav();
   paintNote(false);
+  paintRecipe();
   show('plan');
 }
 
 function paintFav() {
   $('fav').setAttribute('aria-pressed', String(current.favorite));
-  $('fav-txt').textContent = current.favorite ? 'En favoritos' : 'Guardar en favoritos';
+  $('fav-txt').textContent = current.favorite ? 'En recetas' : 'Guardar en recetas';
 }
+
+/* Receta tab. The recipe is asked for in the background once the plan is on screen, and kept on the row. */
+const recipeReq = new Map(); // row id -> {plan, err} of the last request; an answer for a plan since replaced is dropped
+const planOf = (r) => JSON.stringify(r.plan);
+function getRecipe(row) {
+  const id = row.id, plan = planOf(row), prev = recipeReq.get(id);
+  if (row.recipe || (prev && prev.plan === plan && !prev.err)) return; // there, or on its way
+  const req = { plan, err: '' };
+  recipeReq.set(id, req);
+  paintRecipe();
+  api('/api/history/' + encodeURIComponent(id) + '/recipe', null, 'POST').then((data) => {
+    const r = toRow({ plan: { steps: [] }, recipe: data && data.recipe, recipe_src: 'sonnet' });
+    if (!r.recipe) throw new Error('No pude armar la receta. Probá de nuevo.');
+    if (recipeReq.get(id) === req) recipeReq.delete(id);
+    for (const x of [rows && rows.find((x) => x.id === id), current]) {
+      if (x && x.id === id && planOf(x) === plan) Object.assign(x, { recipe: r.recipe, recipe_src: data.recipe_src || 'sonnet' });
+    }
+    keep();
+    paintRecipe();
+  }).catch((e) => {
+    if (recipeReq.get(id) !== req) return;
+    if (e instanceof AuthError) recipeReq.delete(id); else req.err = e.message; // shown only when the tab is open
+    paintRecipe();
+  });
+}
+
+function paintRecipe() {
+  if (!current || current.id == null) return;
+  const r = current.recipe, req = recipeReq.get(current.id), live = req && req.plan === planOf(current) ? req : null;
+  if (!r && !live && $('pt-recipe').checked) { getRecipe(current); return; } // a row from before recipes: ask now
+  $('recipe-wait').hidden = !!r || !live || !!live.err;
+  $('recipe-err').hidden = $('recipe-retry').hidden = !!r || !live || !live.err;
+  $('recipe-err').textContent = !r && live ? live.err : '';
+  const meta = $('recipe-meta'), page = $('recipe-page');
+  meta.replaceChildren();
+  page.hidden = !r;
+  $('recipe-edit').hidden = !r || current.recipe_src !== 'mine';
+  if (r) {
+    if (r.servings) meta.append(h('p', '', 'Rinde ' + r.servings + '.'));
+    if (current.recipe_src === 'mine') meta.append(h('p', 'from', 'Tu receta'));
+    if (r.ingredients.length || r.steps.length) recipePage(page, r, current.plan.steps);
+    else page.replaceChildren(h('p', '', 'Para esto no hace falta receta.'));
+  }
+  meta.hidden = !meta.childElementCount;
+}
+
+// The oven setting, quoted from the plan step itself: the recipe text never carries these numbers.
+function slip(st) {
+  // A button, not a <label for="pt-oven">: a label would add every slip to the first tab's accessible name.
+  const b = h('button', 'slip'), go = h('span', 'go', '›');
+  b.type = 'button';
+  go.setAttribute('aria-hidden', 'true');
+  b.append(h('b', '', String(st.program ?? '?')), h('span', '', st.temp_c + ' °C, ' + st.minutes + ' min, nivel ' + (st.position ?? '?')), h('span', 'sr', 'Ver en el horno'), go);
+  return b;
+}
+function recipePage(page, r, steps) {
+  page.replaceChildren();
+  if (r.ingredients.length) {
+    const ul = h('ul');
+    for (const g of r.ingredients) {
+      const li = h('li'), amount = g && typeof g === 'object' ? [g.qty, g.unit].filter(Boolean).join(' ') : '';
+      if (amount) li.append(h('b', '', amount), ' ');
+      li.append(String((g && typeof g === 'object' ? g.item : g) ?? ''));
+      ul.append(li);
+    }
+    page.append(h('h2', '', 'Ingredientes'), ul);
+  }
+  const used = new Set(), ol = h('ol');
+  for (const st of r.steps) {
+    const obj = st && typeof st === 'object', li = h('li', '', String((obj ? st.text : st) ?? ''));
+    const i = obj ? st.oven : null;
+    if (Number.isInteger(i) && steps[i] && !used.has(i)) { li.append(slip(steps[i])); used.add(i); }
+    ol.append(li);
+  }
+  if (r.steps.length) page.append(h('h2', '', 'Pasos'), ol);
+  // Plan steps no recipe step points to (always the case for a recipe of their own) close the page.
+  const rest = steps.filter((_, i) => !used.has(i));
+  if (rest.length) {
+    const list = h(rest.length > 1 ? 'ol' : 'ul');
+    for (const st of rest) { const li = h('li', '', (st && st.purpose) || 'Cocción'); li.append(slip(st || {})); list.append(li); }
+    page.append(h('h2', '', 'En el horno'), list);
+  }
+}
+
+$('recipe-page').addEventListener('click', (e) => {
+  if (!e.target.closest('.slip')) return;
+  $('pt-oven').checked = true;
+  $('pt-oven').focus(); // the tapped slip is now in a hidden panel
+  scrollTo(0, 0);
+});
+$('plan-tabs').addEventListener('change', () => { scrollTo(0, 0); paintRecipe(); });
+$('recipe-retry').addEventListener('click', () => getRecipe(current));
+$('recipe-edit').addEventListener('click', () => {
+  const r = current.recipe;
+  openRedit(current, { title: current.dish, servings: r.servings, ingredients: r.ingredients, steps: r.steps });
+});
 
 function paintNote(editing) {
   const note = current.note;
@@ -619,11 +843,12 @@ $('fav').addEventListener('click', async () => {
   const id = current.id, favorite = !current.favorite;
   current.favorite = favorite;
   paintFav();
+  if (favorite) getRecipe(current); // everything in Recetas ends up with its recipe, opened or not
   $('fav').disabled = true;
   try {
     await update(id, { favorite });
     patchRow(id, { favorite });
-    toast(favorite ? 'Guardado en favoritos' : 'Sacado de favoritos');
+    toast(favorite ? 'Guardado en recetas' : 'Sacado de recetas');
   } catch (e) {
     if (current && current.id === id) current.favorite = !favorite;
     patchRow(id, { favorite: !favorite });
@@ -636,7 +861,7 @@ $('fav').addEventListener('click', async () => {
 
 $('del').addEventListener('click', async () => {
   const { id } = current;
-  if (!confirm('¿Borrar ' + $('plan-dish').textContent + ' del cuaderno?')) return;
+  if (!confirm('¿Borrar ' + $('plan-dish').textContent + ' del cuaderno?' + (current.favorite ? ' También se va de tus recetas.' : ''))) return;
   $('del').disabled = true;
   try {
     await api('/api/history/' + encodeURIComponent(id), null, 'DELETE');
@@ -687,22 +912,25 @@ function setAsking(on, dish) {
   wait.append(o, h('h2', '', dish), h('span', 'sr', 'Pensando cómo hornearlo. Tarda unos segundos.'), rot);
 }
 
-async function ask(dish, quantity, fresh) {
+async function ask(dish, quantity, fresh, rowId) {
   $('ask-err').hidden = true;
   setAsking(true, dish);
   try {
-    const data = await api('/api/suggest', fresh ? { dish, quantity, fresh: true } : { dish, quantity });
+    const data = await api('/api/suggest', fresh ? { dish, quantity, fresh: true, id: rowId } : { dish, quantity });
     if (!data || !Array.isArray(data.steps)) throw new Error('La respuesta llegó incompleta. Probá de nuevo.');
-    const { id, cached, favorite, note, ...plan } = data;
+    const { id, cached, favorite, note, recipe, recipe_src, ...plan } = data;
     const old = rows && id != null ? rows.find((r) => r.id === id) : null;
     // the server keeps the stored dish/quantity; a cached hit keeps its date and place
     const row = { ...old, id, dish: old ? old.dish : dish, quantity: old ? old.quantity : quantity, plan, favorite: !!favorite, note: String(note ?? '') };
+    ({ recipe: row.recipe, recipe_src: row.recipe_src } = toRow({ plan, recipe, recipe_src }));
     if (!cached) row.created_at = new Date().toISOString();
     if (old && cached) rows[rows.indexOf(old)] = row;
     else if (!cached && rows && id != null) rows = [row, ...rows.filter((r) => r !== old)];
     keep();
     $('ask').reset();
+    paintUsing();
     openPlan(row, 'home', !!cached);
+    if (id != null) getRecipe(row); // in the background, for when they open "Receta"
   } catch (err) {
     if (!(err instanceof AuthError)) { $('ask-err').textContent = err.message; $('ask-err').hidden = false; }
   } finally {
@@ -718,11 +946,11 @@ $('ask').addEventListener('submit', (e) => {
 });
 
 $('again').addEventListener('click', () => {
-  const { dish, quantity } = current;
+  const { dish, quantity, id } = current;
   $('dish').value = dish; // if it fails, the form comes back filled in
   $('qty').value = quantity;
   show('home');
-  ask(dish, quantity, true);
+  ask(dish, quantity, true, id);
 });
 
 for (const b of document.querySelectorAll('[data-ex]')) {
@@ -754,21 +982,33 @@ function renderBook() {
   }
   const list = onlyFav ? rows.filter((r) => r.favorite) : rows;
   if (!list.length) {
-    box.replaceChildren(onlyFav
-      ? blank('Todavía no hay favoritos. Abrí un plato y tocá "Guardar en favoritos".')
-      : blank('El cuaderno está vacío. Cada plato que consulten queda anotado acá.', 'Consultar un plato', () => show('home')));
+    if (!onlyFav) { box.replaceChildren(blank('El cuaderno está vacío. Cada plato que consulten queda anotado acá.', 'Consultar un plato', () => show('home'))); return; }
+    const b = blank('Todavía no hay recetas. Abrí un plato y tocá "Guardar en recetas", o agregá una tuya.', 'Agregar receta', openRnew);
+    b.querySelector('.btn').classList.add('btn-main');
+    box.replaceChildren(b);
     return;
   }
   const ul = h('ul');
+  if (onlyFav) { // first line of Recetas, written like a line of the notebook
+    const add = h('button', 'row add'), plus = h('span', 'plus', '+'), mid = h('span', 'mid'), li = h('li');
+    add.type = 'button';
+    add.id = 'rec-add';
+    plus.setAttribute('aria-hidden', 'true');
+    mid.append(h('b', '', 'Agregar receta'));
+    add.append(plus, mid);
+    add.addEventListener('click', openRnew);
+    li.append(add);
+    ul.append(li);
+  }
   for (const r of list) {
     const b = h('button', 'row');
     b.type = 'button';
-    if (r.favorite) {
+    if (r.favorite && !onlyFav) { // on Recetas every row is saved: the star only tells rows apart on Historial
       const star = $('fav').querySelector('svg').cloneNode(true);
-      b.append(star, h('span', 'sr', 'Favorito: '));
+      b.append(star, h('span', 'sr', 'En recetas: '));
     }
     const mid = h('span', 'mid');
-    mid.append(h('b', '', r.plan.dish || r.dish || 'Plato'));
+    mid.append(h('b', '', title(r)));
     const info = h('span', 'info');
     if (r.plan.steps.length) for (const s of r.plan.steps) info.append(h('span', 'pill', String((s && s.program) ?? '?')));
     else info.append(h('span', 'pill', 'Sin horno'));
@@ -800,7 +1040,143 @@ async function refreshBook() {
 $('f-all').addEventListener('change', renderBook);
 $('f-fav').addEventListener('change', renderBook);
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => show(t.dataset.go));
-$('back').addEventListener('click', () => show(from, true));
+$('back').addEventListener('click', () => {
+  if (!$('v-rnew').hidden) show('book', true);
+  else if (!$('v-redit').hidden) leaveRedit();
+  else show(from, true);
+});
+
+/* Cocinar: a chip to a dish already in Recetas. Reads the phone's copy of the Cuaderno, no request. */
+let usingRow = null;
+function paintUsing() {
+  const k = key($('dish').value);
+  usingRow = null;
+  let best = Infinity;
+  if (k.length >= 4 && rows) {
+    for (const r of rows) {
+      if (!r.favorite) continue;
+      const names = [key(title(r)), key(r.dish)].filter(Boolean);
+      const exact = names.includes(k);
+      if (!exact && !names.some((n) => n.includes(k) || k.includes(n))) continue;
+      const rank = (exact ? 0 : 2e3) + (r.recipe_src === 'mine' ? 0 : 1e3) + title(r).length; // exact, then theirs, then shortest
+      if (rank < best) { best = rank; usingRow = r; }
+    }
+  }
+  $('using').hidden = !usingRow;
+  if (usingRow) $('using').querySelector('b').textContent = title(usingRow);
+}
+$('dish').addEventListener('input', paintUsing);
+$('using-btn').addEventListener('click', () => { if (usingRow) openPlan(usingRow, 'home', true); });
+
+/* Their own recipe: read it from text or a photo, review it, save it. */
+const READ_ERR = 'No pude leer la receta. Probá con una foto más nítida o pegá el texto.';
+function rnewBusy(on) {
+  for (const id of ['rnew', 'rnew-or', 'rnew-file', 'rnew-hand']) $(id).hidden = on;
+  $('rnew-wait').hidden = !on;
+}
+function openRnew() {
+  rnewBusy(false);
+  $('rnew-err').hidden = true;
+  show('rnew');
+}
+async function readRecipe(getBody) {
+  $('rnew-err').hidden = true;
+  rnewBusy(true);
+  try {
+    const r = await api('/api/recipe/read', await getBody());
+    if (!r || !Array.isArray(r.ingredients) || !Array.isArray(r.steps)) throw new Error(READ_ERR);
+    if ($('v-rnew').hidden) return; // they left while it was reading
+    $('rtext').value = '';
+    openRedit(null, { title: r.dish, servings: r.servings, ingredients: r.ingredients, steps: r.steps });
+  } catch (e) {
+    if (!(e instanceof AuthError)) { $('rnew-err').textContent = e.message; $('rnew-err').hidden = false; }
+  } finally {
+    rnewBusy(false);
+    $('rphoto').value = ''; // the same photo can be chosen again
+  }
+}
+// Long side down to 1600 px as JPEG: enough to read, and small enough for the request. The CSP has no blob:, so no preview.
+async function photoData(file) {
+  try {
+    const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = Math.round(img.width * k);
+    c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    if (img.close) img.close();
+    return { image: { media_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.85).split(',')[1] } };
+  } catch {
+    throw new Error(READ_ERR);
+  }
+}
+$('rnew').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('rtext').value.trim();
+  if (!text) { $('rtext').focus(); return; }
+  readRecipe(async () => ({ text }));
+});
+$('rphoto').addEventListener('change', () => {
+  const file = $('rphoto').files[0];
+  if (file) readRecipe(() => photoData(file));
+});
+$('rnew-hand').addEventListener('click', () => openRedit(null, {}));
+
+const lines = (v) => v.split('\n').map((l) => l.trim()).filter(Boolean);
+const reditFields = ['r-title', 'r-yield', 'r-ing', 'r-steps'];
+function reditBusy(on) {
+  $('redit').hidden = $('redit-drop').hidden = on && !editRow;
+  $('redit-wait').hidden = !on || !!editRow; // an edit is a plain write: the button waits instead
+  $('redit-save').disabled = on;
+  $('redit-save').textContent = on && editRow ? 'Guardando…' : editRow ? 'Guardar cambios' : 'Guardar receta';
+}
+function openRedit(row, f) {
+  editRow = row;
+  $('redit-title').textContent = row ? 'Editar receta' : 'Revisá la receta';
+  $('redit-drop').textContent = row ? 'Cancelar' : 'Descartar';
+  $('r-title').value = f.title || '';
+  $('r-yield').value = f.servings || '';
+  $('r-ing').value = (f.ingredients || []).map(String).join('\n');
+  $('r-steps').value = (f.steps || []).map(String).join('\n');
+  $('redit-err').hidden = true;
+  reditBusy(false);
+  show('redit');
+}
+function leaveRedit() {
+  if (editRow) { show('plan'); return; }
+  if ($('redit-wait').hidden && reditFields.some((id) => $(id).value.trim()) && !confirm('¿Descartar esta receta?')) return;
+  show('book', true);
+}
+$('redit-drop').addEventListener('click', leaveRedit);
+$('redit').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = (msg) => { $('redit-err').textContent = msg; $('redit-err').hidden = false; };
+  const body = { dish: $('r-title').value.trim(), servings: $('r-yield').value.trim(), ingredients: lines($('r-ing').value), steps: lines($('r-steps').value) };
+  if (!body.dish) { err('Ponele un título.'); $('r-title').focus(); return; }
+  if (!body.ingredients.length && !body.steps.length) { err('Falta al menos un ingrediente o un paso.'); $('r-ing').focus(); return; }
+  $('redit-err').hidden = true;
+  const edit = editRow;
+  reditBusy(true);
+  try {
+    if (edit) {
+      const row = toRow(await api('/api/history/' + encodeURIComponent(edit.id), body));
+      if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
+      patchRow(edit.id, { dish: row.dish, quantity: row.quantity, recipe: row.recipe });
+      if (!$('v-redit').hidden && current && current.id === edit.id) openPlan(current, from, true, true);
+    } else {
+      const row = toRow(await api('/api/history', body));
+      if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
+      if (rows) rows = [row, ...rows.filter((r) => r.id !== row.id)];
+      keep();
+      if (!$('v-redit').hidden) openPlan(row, 'book', true);
+      else if (!$('v-book').hidden) renderBook();
+    }
+    toast('Receta guardada');
+  } catch (e) {
+    if (!(e instanceof AuthError)) err(e.message); // the form comes back with everything that was typed
+  } finally {
+    reditBusy(false);
+  }
+});
 
 /* Gate */
 $('gate-form').addEventListener('submit', async (e) => {
@@ -823,10 +1199,30 @@ $('gate-form').addEventListener('submit', async (e) => {
   }
 });
 
-/* Demo backend (?demo): canned answers, changes live in memory until reload. */
+/* Demo backend (?demo): canned answers, changes live in memory until reload.
+   Error triggers: a dish with "error" fails its recipe ("Receta" tab) and fails saving or editing a recipe of their own;
+   reading a text with "borroso" fails as unreadable, one with "hola" as not a recipe. */
 const demo = { next: 100, rows: null };
+const EMPANADAS = { dish: 'Empanadas de atún', assumption: 'Calculé 12 empanadas en una bandeja.', tip: 'Pinchalas con un tenedor antes de hornear para que no se inflen.',
+  steps: [{ program: 'P01', purpose: 'Cocción', temp_c: 200, minutes: 20, position: 'C', preheat_min: 15, accessory: 'bandeja lisa', note: 'Rotá la bandeja a mitad de cocción.' }] };
+const R_EMPANADAS = { dish: 'Empanadas de atún', servings: '12 empanadas',
+  ingredients: ['12 tapas para horno', '2 latas de atún al natural', '1 cebolla grande', '1/2 morrón rojo', '2 huevos duros', 'Aceitunas verdes, sal y pimentón'],
+  steps: ['Rehogá la cebolla y el morrón picados hasta que estén tiernos.', 'Mezclá con el atún escurrido, los huevos duros picados y las aceitunas.', 'Rellená las tapas, cerrá con repulgue y pintá con huevo.', 'Al horno hasta que estén doradas.'] };
+// What the assistant would write for a plan: the oven lines point at plan steps by index, never with numbers.
+function demoRecipe(row) {
+  const steps = row.plan.steps;
+  if (!steps.length) return { servings: '2 porciones', ingredients: [{ qty: '2', unit: '', item: 'tomates' }, { qty: '250', unit: 'g', item: 'muzzarella fresca' }, { qty: '', unit: '', item: 'Albahaca, sal y aceite de oliva' }],
+    steps: [{ text: 'Cortá los tomates y la muzzarella en rodajas.', oven: null }, { text: 'Intercalalos en una fuente con la albahaca.', oven: null }, { text: 'Salá y rociá con aceite al servir.', oven: null }] };
+  return { servings: row.quantity || '2 porciones',
+    ingredients: [{ qty: '1', unit: 'kg', item: 'de lo principal' }, { qty: '500', unit: 'g', item: 'papas' }, { qty: '3', unit: 'cdas', item: 'aceite de oliva' }, { qty: '', unit: '', item: 'Sal y pimienta' }],
+    steps: [...(steps.some((s) => s.preheat_min) ? [{ text: 'Prendé el horno así va calentando.', oven: null }] : []),
+      { text: 'Cortá las papas en gajos, sin pelar.', oven: null }, { text: 'Condimentá todo con el aceite, sal y pimienta.', oven: null },
+      ...steps.map((s, i) => ({ text: i ? 'Cambiá el programa para ' + String(s.purpose || 'terminar').toLowerCase() + '.' : 'Al horno en la bandeja, con las papas alrededor.', oven: i })),
+      { text: 'Dejalo reposar 5 min antes de servir.', oven: null }] };
+}
 function demoPlan(dish) {
   const d = dish.toLowerCase();
+  if (/empanada/.test(d)) return structuredClone(EMPANADAS);
   if (/ensalada|mate|sándwich|sandwich/.test(d)) {
     return { dish: 'Ensalada caprese', assumption: '', steps: [], tip: 'La caprese va fría, así que el horno descansa. Sacá los tomates de la heladera un rato antes: fríos pierden sabor.' };
   }
@@ -854,6 +1250,8 @@ function demoPlan(dish) {
 function demoSeed() {
   const ago = (days) => new Date(Date.now() - days * 864e5).toISOString();
   return [
+    { id: 5, dish: 'Empanadas de atún', quantity: '12 empanadas', favorite: 1, created_at: ago(0), note: '', plan: structuredClone(EMPANADAS),
+      recipe: { servings: R_EMPANADAS.servings, ingredients: R_EMPANADAS.ingredients, steps: R_EMPANADAS.steps }, recipe_src: 'mine' },
     { id: 4, dish: 'lasaña', quantity: 'para 4', favorite: 1, created_at: ago(1), note: 'Salió seca arriba. La próxima 10° menos y tapada con papel los primeros 20 min.',
       plan: { dish: 'Lasaña de carne', assumption: '', tip: 'Dejala reposar 10 minutos antes de cortar, así no se desarma.', steps: [
         { program: 'P01', purpose: 'Cocción', temp_c: 180, minutes: 35, position: 'C', preheat_min: 10, accessory: 'bandeja lisa', note: '' },
@@ -863,7 +1261,10 @@ function demoSeed() {
         { program: 'P05', purpose: 'Cocción', temp_c: 230, minutes: 15, position: 'D', preheat_min: 15, accessory: 'bandeja lisa', note: 'Bien abajo, para que la base quede crocante.' } ] } },
     { id: 2, dish: 'pollo al spiedo', quantity: '1 pollo de 2 kg', favorite: 1, created_at: ago(9), note: 'Quedó bárbaro. Atarlo bien con hilo.',
       plan: { dish: 'Pollo al spiedo', assumption: '', tip: 'Poné la bandeja lisa en el nivel D para juntar el jugo.', steps: [
-        { program: 'P09', purpose: 'Asar', temp_c: 200, minutes: 70, position: 'C', preheat_min: 5, accessory: 'spiedo', note: 'Centrá bien el pollo en la espada para que gire parejo.' } ] } },
+        { program: 'P09', purpose: 'Asar', temp_c: 200, minutes: 70, position: 'C', preheat_min: 5, accessory: 'spiedo', note: 'Centrá bien el pollo en la espada para que gire parejo.' } ] },
+      recipe_src: 'sonnet', recipe: { servings: '1 pollo de 2 kg', ingredients: [{ qty: '1', unit: '', item: 'pollo de 2 kg, entero' }, { qty: '2', unit: 'cdas', item: 'aceite' }, { qty: '1', unit: '', item: 'limón' }, { qty: '', unit: '', item: 'Sal, pimienta y pimentón' }],
+        steps: [{ text: 'Prendé el horno así va calentando.', oven: null }, { text: 'Untá el pollo con aceite, limón y los condimentos.', oven: null },
+          { text: 'Atalo con hilo y ensartalo en la espada.', oven: null }, { text: 'Al horno en el spiedo, con la bandeja abajo.', oven: 0 }] } },
     { id: 1, dish: 'tostadas', quantity: '', favorite: 0, created_at: ago(20), note: '',
       plan: { dish: 'Tostadas', assumption: 'Calculé 4 rebanadas de pan.', tip: 'No te alejes: pasan de doradas a quemadas en segundos.', steps: [
         { program: 'P08', purpose: 'Tostar', temp_c: 280, minutes: 3, position: 'A', preheat_min: 5, accessory: 'rejilla', note: 'Dalas vuelta al minuto y medio.' } ] } },
@@ -871,22 +1272,52 @@ function demoSeed() {
 }
 async function demoApi(path, body, method) {
   demo.rows = demo.rows || demoSeed();
-  await new Promise((r) => setTimeout(r, 250));
-  if (path === '/api/history') return structuredClone(demo.rows);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(250);
+  if (path === '/api/history' && method === 'GET') return structuredClone(demo.rows);
   if (path === '/api/suggest') {
-    // same key as the server: trim, collapse spaces, lower case, NFC
-    const key = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC');
-    const old = demo.rows.find((r) => key(r.dish) === key(body.dish) && key(r.quantity) === key(body.quantity));
-    if (old && !body.fresh) return { id: old.id, ...structuredClone(old.plan), cached: true, favorite: !!old.favorite, note: old.note };
-    await new Promise((r) => setTimeout(r, 2600));
+    const old = body.fresh && body.id != null ? demo.rows.find((r) => r.id === body.id)
+      : demo.rows.find((r) => key(r.dish) === key(body.dish) && key(r.quantity) === key(body.quantity));
+    const answer = (r, extra) => ({ id: r.id, ...structuredClone(r.plan), ...extra, favorite: !!r.favorite, note: r.note, recipe: structuredClone(r.recipe ?? null), recipe_src: r.recipe_src ?? null });
+    if (old && !body.fresh) return answer(old, { cached: true });
+    await wait(2600);
     const row = old || { id: demo.next++, dish: body.dish, quantity: body.quantity, favorite: 0, note: '' };
     Object.assign(row, { plan: demoPlan(body.dish), created_at: new Date().toISOString() });
+    if (row.recipe_src !== 'mine') Object.assign(row, { recipe: null, recipe_src: null }); // the assistant's recipe went with the old plan
     demo.rows = [row, ...demo.rows.filter((r) => r !== row)];
-    return { id: row.id, ...structuredClone(row.plan), favorite: !!row.favorite, note: row.note };
+    return answer(row);
   }
-  const row = demo.rows.find((r) => '/api/history/' + r.id === path);
+  if (path === '/api/recipe/read') {
+    await wait(2000);
+    if (/borroso/i.test(body.text)) throw new Error('No pude leer la receta. Probá con una foto más nítida o pegá el texto.');
+    if (/hola/i.test(body.text)) throw new Error('Eso no parece una receta. Probá con otra foto o pegá el texto.');
+    return structuredClone(R_EMPANADAS);
+  }
+  if (path === '/api/history') { // their own recipe: saved with an oven plan
+    await wait(2600);
+    if (/error/i.test(body.dish)) throw new Error('No pude guardar la receta. Probá de nuevo.');
+    const row = { id: demo.next++, dish: body.dish, quantity: body.servings, plan: demoPlan(body.dish), favorite: 1, note: '', created_at: new Date().toISOString(),
+      recipe: { servings: body.servings, ingredients: body.ingredients, steps: body.steps }, recipe_src: 'mine' };
+    demo.rows = [row, ...demo.rows];
+    return structuredClone(row);
+  }
+  const row = demo.rows.find((r) => path.startsWith('/api/history/' + r.id) && /^(\/recipe)?$/.test(path.slice(('/api/history/' + r.id).length)));
   if (!row) throw new Error('Ese plato ya no está en el cuaderno.');
+  if (path.endsWith('/recipe')) {
+    if (row.recipe) return { recipe: structuredClone(row.recipe), recipe_src: row.recipe_src };
+    const plan = JSON.stringify(row.plan);
+    await wait(2500);
+    if (/error/i.test(row.dish) || JSON.stringify(row.plan) !== plan) throw new Error('No pude armar la receta. Probá de nuevo.');
+    Object.assign(row, { recipe: demoRecipe(row), recipe_src: 'sonnet' });
+    return { recipe: structuredClone(row.recipe), recipe_src: 'sonnet' };
+  }
   if (method === 'DELETE') { demo.rows = demo.rows.filter((r) => r !== row); return { id: row.id }; }
+  if ('dish' in body) { // editing their own recipe
+    if (row.recipe_src !== 'mine') throw new Error('Solo se pueden editar tus recetas.');
+    if (/error/i.test(body.dish)) throw new Error('No pude guardar la receta. Probá de nuevo.');
+    Object.assign(row, { dish: body.dish, quantity: body.servings, recipe: { servings: body.servings, ingredients: body.ingredients, steps: body.steps } });
+    return structuredClone(row);
+  }
   Object.assign(row, body);
   return { ok: true };
 }
