@@ -1565,6 +1565,12 @@ if (localStorage.getItem(KEY)) {
 } else {
   showGate('');
 }
+// Back from the background (or the back/forward cache): the slot and the day may have turned while the app slept.
+function resume() {
+  if (!document.hidden && !$('v-home').hidden) { paintIdeas(); freshToday(); }
+}
+document.addEventListener('visibilitychange', resume);
+addEventListener('pageshow', (e) => { if (e.persisted) resume(); });
 </script>
 </body>
 </html>
