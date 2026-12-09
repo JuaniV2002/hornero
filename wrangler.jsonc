@@ -17,6 +17,9 @@
     { "name": "MODEL_LIMIT", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } }, // every call that asks the model
     { "name": "GATE_LIMIT", "namespace_id": "7302", "simple": { "limit": 60, "period": 60 } } // every /api request, per address, before the code check
   ],
+  // Idea of the day (src/index.js `cron`): 08:00 UTC = 05:00 Argentina, an hour before the 6:00 that opens the day
+  // and the spec's 09:00 UTC bound. If it fails, the first phone that opens the app makes the day instead.
+  "triggers": { "crons": ["0 8 * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

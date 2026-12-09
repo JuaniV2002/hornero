@@ -775,3 +775,209 @@ test("rate limit: the gate is limited per address before the code is compared, s
   assert.equal((await handle(at("2.2.2.2", CODE), env)).status, 200);
   assert.deepEqual([...new Set(env.GATE_LIMIT.keys)], ["1.1.1.1", "2.2.2.2"]);
 });
+
+/* Idea of the day and "Ideas para ahora" (docs/design-features.md 6, 7, 8). Namespace imports, so the rest of the file runs without them. */
+import * as worker from "../src/index.js";
+import * as ovenJs from "../src/oven.js";
+
+const slot = (...dishes) => dishes.map((d) => (typeof d === "string" ? { dish: d, id: null } : d));
+const dayReply = (idea = {}, slots = {}) => ({
+  idea: { id: null, dish: "Empanadas de atún", plan: plan(), recipe: recipe(), ...idea },
+  slots: {
+    manana: slot("Budín de limón", "Scones de queso", "Granola casera"),
+    mediodia: slot("Tarta de zapallitos", "Milanesas al horno", "Pollo con papas"),
+    tarde: slot("Chipá", "Pastafrola", "Budín de naranja"),
+    noche: slot("Pizza casera", "Lasaña", "Flan"),
+    ...slots,
+  },
+});
+const clock = (t, iso) => t.mock.timers.enable({ apis: ["Date"], now: new Date(iso).getTime() });
+const today = (env, make) => handle(req("/api/today"), env, make);
+const days = (env) => env.db.prepare("SELECT day FROM daily WHERE data IS NOT NULL ORDER BY day").all().map((r) => r.day);
+
+test("today: the first GET of the day makes it (one model call, the shared request shape), the next answers from the table", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const ai = fakeClient(ok(dayReply()));
+  const res = await today(env, ai.make);
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.equal(out.day, "2026-12-10");
+  assert.deepEqual(out.idea, { dish: "Empanadas de atún", plan: plan(), recipe: recipe(), recipe_src: "sonnet", row_id: null });
+  assert.deepEqual(out.slots.manana, slot("Budín de limón", "Scones de queso", "Granola casera"));
+  assert.deepEqual(Object.keys(out.slots), ["manana", "mediodia", "tarde", "noche"]);
+
+  const p = ai.calls[0];
+  assert.equal(p.model, "claude-sonnet-5-5");
+  assert.deepEqual(p.betas, ["server-side-fallback-2026-07-01"]);
+  assert.equal(p.fallbacks, "default");
+  assert.deepEqual(p.system, [{ type: "text", text: ovenJs.DAILY_PROMPT, cache_control: { type: "ephemeral" } }]);
+  assert.equal(p.output_config.effort, "low");
+  assert.equal(p.output_config.format.schema, ovenJs.DAILY_SCHEMA);
+
+  assert.deepEqual(await (await today(env, ai.make)).json(), out);
+  assert.equal(ai.calls.length, 1);
+});
+
+test("today: a day runs from 6:00 to 5:59 Argentina time (UTC-3): 02:30 and 08:59 UTC are still the day before", async (t) => {
+  const env = fakeEnv();
+  const ai = fakeClient(ok(dayReply()));
+  clock(t, "2026-12-10T02:30:00Z"); // 23:30 ART on the 9th
+  assert.equal((await (await today(env, ai.make)).json()).day, "2026-12-09");
+  t.mock.timers.setTime(new Date("2026-12-10T08:59:00Z").getTime()); // 05:59 ART: still the 9th's ideas
+  assert.equal((await (await today(env, ai.make)).json()).day, "2026-12-09");
+  assert.equal(ai.calls.length, 1);
+  t.mock.timers.setTime(new Date("2026-12-10T09:00:00Z").getTime()); // 06:00 ART opens the 10th
+  assert.equal((await (await today(env, ai.make)).json()).day, "2026-12-10");
+  assert.equal(ai.calls.length, 2);
+  assert.deepEqual(days(env), ["2026-12-09", "2026-12-10"]);
+});
+
+test("today: the cron writes the day about to open, once; it skips the model limit; the GET after it calls nothing", async (t) => {
+  const env = { ...fakeEnv(), MODEL_LIMIT: limiter(0) };
+  const ai = fakeClient(ok(dayReply()));
+  const at8 = Date.UTC(2026, 11, 10, 8, 0); // 05:00 ART
+  await worker.cron(at8, env, ai.make);
+  await worker.cron(at8 + 60_000, env, ai.make); // a second run (retry, or a second trigger) does nothing
+  assert.equal(ai.calls.length, 1);
+  assert.deepEqual(days(env), ["2026-12-10"]);
+  clock(t, "2026-12-10T09:30:00Z");
+  const res = await today(env, ai.make);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).day, "2026-12-10");
+  assert.equal(ai.calls.length, 1);
+});
+
+test("today: two phones opening at once -> one model call, both get the same day", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const calls = [];
+  const make = () => ({ beta: { messages: { create: async (p) => { calls.push(p); await new Promise((r) => setTimeout(r, 50)); return ok(dayReply()); } } } });
+  const [a, b] = await Promise.all([today(env, make), today(env, make)]);
+  assert.equal(calls.length, 1);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.deepEqual(await a.json(), await b.json());
+});
+
+test("today: model failure or a bad answer -> 502 with a clean message, nothing stored, the next open tries again", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const boom = () => ({ beta: { messages: { create: async () => { throw Object.assign(new Error("x"), { status: 529 }); } } } });
+  for (const make of [boom, fakeClient(ok(dayReply({ plan: plan({ temp_c: 500 }) }))).make, fakeClient({ stop_reason: "refusal", content: [] }).make,
+    fakeClient(ok({ idea: null, slots: {} })).make]) {
+    const res = await today(env, make);
+    assert.equal(res.status, 502);
+    assert.match((await res.json()).error, /idea/i);
+    assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+  }
+  await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, boom); // the cron fails quietly, stores nothing
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+  assert.equal((await today(env, fakeClient(ok(dayReply())).make)).status, 200);
+});
+
+test("today: a claim left by a run that died is taken over after a while; a fresh one is not", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 5 * 60_000);
+  const ai = fakeClient(ok(dayReply()));
+  assert.equal((await today(env, ai.make)).status, 200);
+  assert.equal(ai.calls.length, 1);
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-11', ?)").run(Date.now() - 30_000);
+  await worker.cron(Date.UTC(2026, 11, 11, 8, 0), env, ai.make); // someone is on the 11th: the cron leaves it
+  assert.equal(ai.calls.length, 1);
+  await worker.cron(Date.UTC(2026, 11, 12, 8, 0), env, ai.make);
+  assert.equal(ai.calls.length, 2);
+});
+
+test("today: what the model answers is checked against the Cuaderno and cut to the spec's limits", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  insert(env, "Lasaña", { favorite: true }); // id 1, saved
+  insert(env, "Tostadas"); // id 2, not saved
+  env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'mine' WHERE id = 1").run(JSON.stringify({ servings: "4", ingredients: ["fideos"], steps: ["Armá."] }));
+  const long = "Tostados de jamón y queso gratinados con tomate";
+  const reply = dayReply({ id: 1, dish: "Lasaña", plan: plan({ temp_c: 230 }) }, {
+    manana: slot({ dish: "Lasaña", id: 1 }, { dish: "Tostadas", id: 2 }, { dish: "Pan", id: 99 }, long, "Quinta"),
+  });
+  const out = await (await today(env, fakeClient(ok(reply)).make)).json();
+  // An idea from Recetas carries that row's plan and recipe, not the model's.
+  assert.deepEqual(out.idea, { dish: "Lasaña", plan: plan(), recipe: { servings: "4", ingredients: ["fideos"], steps: ["Armá."] }, recipe_src: "mine", row_id: 1 });
+  assert.deepEqual(out.slots.manana, [{ dish: "Lasaña", id: 1 }, { dish: "Tostadas", id: null }, { dish: "Pan", id: null }, { dish: long.slice(0, 32).trim(), id: null }]);
+});
+
+test("today: the model gets the saved recipes and the last days as data in the user turn, bounded in rows and characters", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  for (let i = 0; i < 60; i++) insert(env, `Receta ${i} ` + "x".repeat(200), { favorite: true });
+  for (let i = 0; i < 60; i++) insert(env, `Consulta ${i} ` + "y".repeat(200));
+  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-09', ?, 0)").run(JSON.stringify({ idea: { dish: "Ñoquis al horno" }, slots: dayReply().slots }));
+  const ai = fakeClient(ok(dayReply()));
+  await today(env, ai.make);
+  const content = ai.calls[0].messages[0].content;
+  assert.equal(typeof content, "string");
+  assert.ok(content.length < 8000, `content is ${content.length} chars`);
+  assert.ok(content.split("\n").every((l) => l.length <= 80));
+  assert.equal((content.match(/^- \d+: Receta/gm) || []).length, 40); // saved rows go with their id, newest 40
+  assert.ok((content.match(/Consulta/g) || []).length <= 30);
+  assert.match(content, /Ñoquis al horno/); // yesterday's idea, not to repeat
+  assert.match(content, /jueves 10 de diciembre/);
+});
+
+test("today/save: the idea becomes a saved Cuaderno row with its plan and recipe; saving again answers the same row", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  await today(env, fakeClient(ok(dayReply())).make);
+  const save = () => handle(post("/api/today/save", { day: "2026-12-10" }), env);
+  const res = await save();
+  assert.equal(res.status, 200);
+  const row = await res.json();
+  assert.deepEqual({ ...row, created_at: undefined }, {
+    id: 1, dish: "Empanadas de atún", quantity: "4 porciones", plan: plan(), favorite: true, note: "", created_at: undefined, recipe: recipe(), recipe_src: "sonnet",
+  });
+  assert.equal((await (await today(env)).json()).idea.row_id, 1);
+  // Asking for the same dish and quantity by hand finds it.
+  assert.equal((await (await handle(post("/api/suggest", { dish: "empanadas de atún", quantity: "4 porciones" }), env)).json()).id, 1);
+
+  assert.equal((await (await save()).json()).id, 1); // second phone, or a double tap
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 1);
+  // Taken out of Recetas: the idea is unlinked; saving again puts the same row back.
+  await handle(post("/api/history/1", { favorite: false }), env);
+  assert.equal((await (await today(env)).json()).idea.row_id, null);
+  const back = await (await save()).json();
+  assert.equal(back.id, 1);
+  assert.equal(back.favorite, true);
+  // Deleted: saving makes a new row.
+  await handle(req("/api/history/1", { method: "DELETE" }), env);
+  assert.equal((await (await save()).json()).favorite, true);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 1);
+});
+
+test("today/save: bad or missing day -> 400, a day with no idea -> 404, nothing inserted", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  for (const body of [{}, { day: 20261210 }, { day: "2026-12-10x" }, { day: "10/12/2026" }, { day: "2026-12-10".repeat(50) }]) {
+    assert.equal((await handle(post("/api/today/save", body), env)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await handle(post("/api/today/save", "nope"), env)).status, 400);
+  const res = await handle(post("/api/today/save", { day: "2026-12-10" }), env);
+  assert.equal(res.status, 404);
+  assert.match((await res.json()).error, /idea/);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 0);
+});
+
+test("today: behind the code; making the day counts against the model limit, reading it does not", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = { ...fakeEnv(), MODEL_LIMIT: limiter(1) };
+  assert.equal((await handle(req("/api/today", { code: null }), env)).status, 401);
+  assert.equal((await handle(req("/api/today/save", { method: "POST", body: { day: "2026-12-10" }, code: "nope" }), env)).status, 401);
+  const ai = fakeClient(ok(dayReply()));
+  await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(plan())).make); // uses the one allowed call
+  const res = await today(env, ai.make);
+  assert.equal(res.status, 429);
+  assert.equal(ai.calls.length, 0);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+  await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, ai.make);
+  for (let i = 0; i < 3; i++) assert.equal((await today(env, ai.make)).status, 200);
+  assert.equal((await handle(post("/api/today/save", { day: "2026-12-10" }), env)).status, 200);
+});
