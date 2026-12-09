@@ -1,6 +1,6 @@
 # Hornero: design spec for timer, Recetario, daily idea and "Ideas para ahora"
 
-Scope: four features on top of `public/index.html` as it is at commit d56a6b2. Light mode only. Targets are iPhone 13 mini (375x812) and iPhone 13 (390x844). Nothing here adds a dependency, a font or a remote asset.
+Scope: four features on top of `public/index.html` as it is at commit e8063a6. Light mode only. Targets are iPhone 13 mini (375x812) and iPhone 13 (390x844). Nothing here adds a dependency, a font or a remote asset.
 
 A static mockup of the tight screens is in `docs/mockup-features.html` (open it for the index of states; `?s=<state>` shows one, `&safe=1` adds the home-indicator inset at the bottom). Its base CSS and step-card code are copied from `index.html`; its new CSS is the block in section 10 of this file.
 
