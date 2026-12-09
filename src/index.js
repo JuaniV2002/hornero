@@ -314,7 +314,8 @@ const DAY_ERR = "No pude armar la idea de hoy. Probá de nuevo en un rato.";
 const CLAIM_STALE = 180_000; // a claim with no data this old is from a run that died (the cron's model call times out at 120 s)
 const COOLDOWN = 180_000; // after a failed run, no new paid call for this long: every open gets the error at once
 const WAIT = 52_000; // a phone waits for another run about as long as its own model call could take (50 s)
-const POLL = 2_000;
+const POLL = 3_000; // about 2 queries a poll: a full wait stays well under D1's per-invocation query cap
+const TAKEOVER = 25_000; // a phone takes over a dead run only early in its wait, so its own model call ends before the page gives up (60 s)
 const WEEKDAYS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
 const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const SEASONS = ["verano", "otoño", "invierno", "primavera"]; // southern hemisphere, by month: dic-feb, mar-may, jun-ago, sep-nov
@@ -384,11 +385,11 @@ const claim = (env, day, now) =>
 // Answers true when this run wrote the day; false when another run wrote it, or holds it and `wait` is off; a Response on failure.
 // `limit` is charged only by the run that takes the day, so a phone that waits for another is not.
 async function makeDay(env, makeClient, day, { wait = false, limit, timeout } = {}) {
-  const deadline = Date.now() + WAIT;
+  const start = Date.now(), deadline = start + WAIT;
   let now;
   for (;;) {
     now = Date.now();
-    if (await claim(env, day, now)) break;
+    if (now - start < TAKEOVER && (await claim(env, day, now))) break;
     const r = await env.DB.prepare("SELECT data, failed_at FROM daily WHERE day = ?").bind(day).first();
     if (r?.data) return false;
     if (r?.failed_at != null) return fail(502, DAY_ERR); // failed a moment ago: no new call until the cooldown ends
@@ -480,7 +481,7 @@ export async function cron(scheduledTime, env, makeClient = makeAnthropic) {
   try {
     if (await readDay(env, day)) return;
     const made = await makeDay(env, makeClient, day, { timeout: 120_000 }); // no phone waits on it: room for a long answer
-    if (made instanceof Response) return console.error("daily failed", made.status);
+    if (made instanceof Response) throw new Error("daily failed " + made.status); // shows as failed; a rerun hits the cooldown, no second call
     if (made !== true) return;
     // Unit 3 sends the push here (title `Hoy: <dish>`, opens /?v=today), once the day is written.
   } catch (err) {

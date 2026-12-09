@@ -896,7 +896,7 @@ test("today: model failure or a bad answer -> 502 with a clean message, nothing 
   await today(env, boom); // fails again
   const ai = fakeClient(ok(dayReply()));
   for (let i = 0; i < 3; i++) assert.equal((await today(env, ai.make)).status, 502); // the cooldown: at once, no call
-  await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, ai.make); // the cron waits it out too
+  await assert.rejects(worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, ai.make), /daily failed 502/); // the cron waits it out too, and shows as failed
   t.mock.timers.setTime(Date.now() + 180_000); // exactly 3 min: still cooling down
   assert.equal((await today(env, ai.make)).status, 502);
   assert.equal(ai.calls.length, 0);
