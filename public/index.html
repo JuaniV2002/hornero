@@ -354,6 +354,14 @@ li:last-child>.row{border-bottom:0}
   box-shadow:0 2px 8px rgba(0,0,0,.3);opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.show{opacity:1}
 
+/* Memoria de la cocina: a Nota-style pad. Ink lines are the daily summary's, .hand lines are theirs.
+   Keep these after the .note rules: .mem textarea overrides .note textarea at the same weight. */
+#v-mem .title+.sub{margin:6px 0 16px}
+.mem{line-height:30px}
+.mem li{position:relative;padding-left:16px}
+.mem li::before{content:"";position:absolute;left:2px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--margin)}
+.mem textarea{min-height:30px;overflow:hidden;resize:none}
+
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important}
   .oven.heating .halo{opacity:.35}
@@ -540,6 +548,7 @@ li:last-child>.row{border-bottom:0}
       </div>
     </div>
     <div class="pad book" id="book"></div>
+    <button class="quiet" type="button" id="mem-open">Memoria de la cocina</button>
   </section>
 
   <section id="v-rnew" hidden>
@@ -586,6 +595,22 @@ li:last-child>.row{border-bottom:0}
       <span class="sr">Guardando la receta y armando el plan del horno. Tarda unos segundos.</span>
       <p class="rot" aria-hidden="true"><span>Anotando la receta…</span><span>Viendo cómo va al horno…</span><span>Eligiendo el programa…</span><span>Ya casi…</span></p>
     </div>
+  </section>
+
+  <section id="v-mem" hidden>
+    <h1 class="title" tabindex="-1">Memoria de la cocina</h1>
+    <p class="sub">Lo que aprendí de cómo cocinan. Lo tengo en cuenta en cada plan nuevo.</p>
+    <form class="pad ruled note mem" id="mem-form" aria-label="Memoria de la cocina" novalidate>
+      <ul id="mem-list"></ul>
+      <p class="sub" id="mem-empty"></p>
+      <p class="sub" id="mem-help" hidden></p>
+      <div class="acts" id="mem-acts-edit" hidden>
+        <button class="btn btn-main" id="mem-save">Guardar</button>
+        <button class="btn" type="button" id="mem-cancel">Cancelar</button>
+      </div>
+      <div class="acts" id="mem-acts"><button class="btn" type="button" id="mem-edit">Editar</button></div>
+    </form>
+    <p class="sub hint" id="mem-when" hidden></p>
   </section>
 </main>
 
@@ -696,6 +721,8 @@ li:last-child>.row{border-bottom:0}
    POST /api/history/:id/recipe        -> {recipe, recipe_src}: the assistant's recipe for that row's plan, made once and kept.
    POST /api/recipe/read {text} | {image: {media_type, data}} -> {dish, servings, ingredients[], steps[]} read from it, not saved.
    DELETE /api/history/:id             -> any 2xx; the body is ignored.
+   GET  /api/memory                    -> {lines: [{text, mine}], updated_at}: Memoria de la cocina; mine = they wrote or corrected it.
+   POST /api/memory {lines[], base[]}  -> the same shape, merged against base (what the editor opened with); or {error}.
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
 
@@ -817,10 +844,10 @@ let editRow = null; // the row whose recipe v-redit is editing; null while addin
 function show(view, back) {
   if (!$('v-book').hidden && view !== 'book') bookY = scrollY;
   const lit = document.querySelector('.tab[aria-current]');
-  for (const v of ['gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook']) $('v-' + v).hidden = v !== view;
+  for (const v of ['gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem']) $('v-' + v).hidden = v !== view;
   $('tabs').hidden = view === 'gate';
   $('bell').hidden = view === 'gate';
-  const form = view === 'rnew' || view === 'redit';
+  const form = view === 'rnew' || view === 'redit' || view === 'mem';
   $('back').hidden = view !== 'plan' && view !== 'today' && view !== 'cook' && !form;
   $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : from === 'book' ? 'Cuaderno' : 'Cocinar';
   const tab = view === 'cook' ? lit && lit.dataset.go : view === 'plan' || form ? from : view === 'today' ? 'home' : view;
@@ -1296,11 +1323,12 @@ async function refreshBook() {
 
 $('f-all').addEventListener('change', renderBook);
 $('f-fav').addEventListener('change', renderBook);
-for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => show(t.dataset.go));
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => (memDirty() && !confirm('¿Salir sin guardar los cambios?') ? null : show(t.dataset.go)));
 $('back').addEventListener('click', () => {
   if (!$('v-rnew').hidden) show(from, true);
   else if (!$('v-redit').hidden) leaveRedit();
   else if (!$('v-cook').hidden) leaveCook();
+  else if (!$('v-mem').hidden) leaveMem();
   else show(from, true);
 });
 
@@ -2267,6 +2295,21 @@ async function demoApi(path, body, method) {
     demo.rows = [row, ...demo.rows];
     return structuredClone(row);
   }
+  if (path === '/api/memory') { // ?demo&memoria=vacia starts with nothing learned yet
+    demo.mem = demo.mem || (new URLSearchParams(location.search).get('memoria') === 'vacia' ? { lines: [], updated_at: null } : { updated_at: new Date(Date.now() - 864e5).toISOString(), lines: [
+      { text: 'Les gusta bien dorado.', mine: false },
+      { text: 'La lasaña a 180 °C salió seca arriba: mejor 170 °C y tapada.', mine: false },
+      { text: 'Al pollo entero lo atan con hilo.', mine: false },
+      { text: 'Empanadas: bandeja lisa, nivel C.', mine: false },
+      { text: 'La pizza va en la pizzera perforada, bien abajo.', mine: false },
+      { text: 'Las galletitas, siempre en la bandeja lisa.', mine: true },
+      { text: 'Suelen cocinar para 2, con sobras.', mine: false } ] });
+    if (method === 'POST') { // a line they did not load as it is now is theirs
+      const base = new Set(body.base), old = new Map(demo.mem.lines.map((l) => [l.text, l.mine]));
+      demo.mem.lines = body.lines.map((text) => ({ text, mine: base.has(text) ? !!old.get(text) : true }));
+    }
+    return structuredClone(demo.mem);
+  }
   const row = demo.rows.find((r) => path.startsWith('/api/history/' + r.id) && /^(\/recipe)?$/.test(path.slice(('/api/history/' + r.id).length)));
   if (!row) throw new Error('Ese plato ya no está en el cuaderno.');
   if (path.endsWith('/recipe')) {
@@ -2287,6 +2330,90 @@ async function demoApi(path, body, method) {
   Object.assign(row, body);
   return { ok: true };
 }
+
+/* Memoria de la cocina: GET /api/memory -> {lines: [{text, mine}], updated_at}; POST {lines: string[], base: string[]} -> the same shape.
+   base is what the editor opened with: the server reads deletions and edits against it, not against what is stored by then. */
+let mem = null, memErr = ''; // null until the first load
+let memBase = null; // the lines the editor opened with; null while reading
+const MEM_MAX = 10;
+const memFit = (t) => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; };
+const memBoxes = () => [...$('mem-list').querySelectorAll('textarea')];
+const memRows = () => [...new Set(memBoxes().map((t) => t.value.replace(/\s+/g, ' ').trim()).filter(Boolean))];
+function memRow(l, first) { // one line of the editor; with no line, the empty one for something new
+  const li = h('li'), t = h('textarea', l && l.mine ? 'hand' : '');
+  t.rows = 1;
+  t.maxLength = 140;
+  t.value = l ? l.text : '';
+  t.setAttribute('aria-label', l ? 'Renglón' : 'Renglón nuevo');
+  if (!l) t.placeholder = first ? 'Ej.: el pan, con vapor' : 'Anotá algo más';
+  li.append(t);
+  return li;
+}
+function paintMem(editing) {
+  const lines = mem ? mem.lines : [], full = lines.length >= MEM_MAX;
+  memBase = editing ? lines.map((l) => l.text) : null;
+  $('mem-list').replaceChildren(...(editing ? [...lines.map(memRow), ...(full ? [] : [memRow(null, !lines.length)])] : lines.map((l) => h('li', l.mine ? 'hand' : '', l.text))));
+  $('mem-list').hidden = !editing && !lines.length;
+  $('mem-empty').textContent = mem ? 'Todavía no hay nada anotado. A medida que cocinen y dejen notas, acá aparece lo que voy aprendiendo. También podés anotar lo que ya sabés.' : memErr || 'Abriendo la memoria…';
+  $('mem-empty').hidden = editing || !!lines.length;
+  $('mem-help').textContent = (full ? 'Entran ' + MEM_MAX + ' renglones. Para anotar otra cosa, cambiá alguno. ' : '') + 'Para borrar un renglón, dejalo vacío. Lo que corrijas o borres no vuelve.';
+  $('mem-help').hidden = !editing;
+  $('mem-acts-edit').hidden = !editing;
+  $('mem-acts').hidden = editing || (!mem && !memErr);
+  $('mem-edit').textContent = !mem ? 'Reintentar' : lines.length ? 'Editar' : 'Anotar algo';
+  $('mem-when').hidden = !mem;
+  $('mem-when').textContent = 'Se actualiza sola una vez por día.' + (mem && mem.updated_at ? ' Última vez: ' + when(mem.updated_at) + '.' : '');
+  if (editing) { memBoxes().forEach(memFit); if (!lines.length) memBoxes()[0].focus(); } // sized once visible; with lines, they tap the one to fix
+}
+async function loadMem() {
+  memErr = '';
+  if (!memBase) paintMem(false);
+  try {
+    const data = await api('/api/memory');
+    if (!data || !Array.isArray(data.lines)) throw new Error('La memoria llegó en un formato que no entiendo.');
+    mem = data;
+  } catch (e) {
+    if (e instanceof AuthError) return;
+    if (mem) toast(e.message); else memErr = e.message;
+  }
+  if (!memBase) paintMem(false); // never repaint over an open editor: it keeps the lines and the base it opened with
+}
+const memDirty = () => !$('v-mem').hidden && memBase && memRows().join('\n') !== memBase.join('\n'); // Back and the tab bar ask the same
+function leaveMem() {
+  if (memDirty() && !confirm('¿Salir sin guardar los cambios?')) return;
+  memBase = null;
+  show('book', true);
+}
+$('mem-open').addEventListener('click', () => { from = 'book'; memBase = null; show('mem'); loadMem(); });
+$('mem-edit').addEventListener('click', () => (mem ? paintMem(true) : loadMem()));
+$('mem-cancel').addEventListener('click', () => paintMem(false));
+$('mem-list').addEventListener('input', (e) => {
+  const t = e.target, all = memBoxes();
+  if (/[\r\n]/.test(t.value)) t.value = t.value.replace(/\s*[\r\n]+\s*/g, ' '); // a pasted line break stays inside its line
+  memFit(t);
+  if (t === all[all.length - 1] && t.value.trim() && all.length < MEM_MAX) $('mem-list').append(memRow()); // always one empty line to add to, up to the cap
+});
+$('mem-list').addEventListener('keydown', (e) => { // Enter moves on instead of breaking the line
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const next = e.target.parentNode.nextElementSibling;
+  if (next) next.firstChild.focus(); else e.target.blur();
+});
+$('mem-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!memBase) return;
+  $('mem-save').disabled = true;
+  try {
+    mem = await api('/api/memory', { lines: memRows(), base: memBase });
+    if (!$('v-mem').hidden) paintMem(false);
+    toast('Memoria guardada');
+  } catch (err) {
+    // the editor stays open so what they wrote is not lost
+    if (!(err instanceof AuthError)) toast(err.message);
+  } finally {
+    $('mem-save').disabled = false;
+  }
+});
 
 /* Start */
 $('demo').hidden = !DEMO;
