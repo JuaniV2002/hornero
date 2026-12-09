@@ -16,8 +16,21 @@ function fakeEnv() {
     bind: (...a) => stmt(st, a),
     first: async () => st.get(...args) ?? null,
     all: async () => ({ results: st.all(...args) }),
+    rows: () => st.all(...args),
   });
-  return { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)) } };
+  // batch: one transaction, like D1's.
+  const batch = async (list) => {
+    db.exec("BEGIN");
+    try {
+      const out = list.map((s) => ({ results: s.rows() }));
+      db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
+  return { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)), batch } };
 }
 
 const plan = (step = {}) => ({
@@ -860,20 +873,37 @@ test("today: two phones opening at once -> one model call, both get the same day
   assert.deepEqual(await a.json(), await b.json());
 });
 
-test("today: model failure or a bad answer -> 502 with a clean message, nothing stored, the next open tries again", async (t) => {
+test("today: model failure or a bad answer -> 502 with a clean message, nothing stored; for 3 min every open gets it at once, no new call; then the next open tries again", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
-  const boom = () => ({ beta: { messages: { create: async () => { throw Object.assign(new Error("x"), { status: 529 }); } } } });
-  for (const make of [boom, fakeClient(ok(dayReply({ plan: plan({ temp_c: 500 }) }))).make, fakeClient({ stop_reason: "refusal", content: [] }).make,
-    fakeClient(ok({ idea: null, slots: {} })).make]) {
+  const logged = t.mock.method(console, "error", () => {});
+  const stored = () => env.db.prepare("SELECT COUNT(*) n FROM daily WHERE data IS NOT NULL").get().n;
+  let calls = 0;
+  const boom = () => ({ beta: { messages: { create: async () => { calls++; throw Object.assign(new Error("secret text"), { status: 529 }); } } } });
+  const counted = (reply) => () => ({ beta: { messages: { create: async () => (calls++, reply) } } });
+  const bad = [boom, counted(ok(dayReply({ plan: plan({ temp_c: 500 }) }))), counted({ stop_reason: "refusal", content: [] }), counted(ok({ idea: null, slots: {} }))];
+  for (const make of bad) {
     const res = await today(env, make);
     assert.equal(res.status, 502);
     assert.match((await res.json()).error, /idea/i);
-    assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+    assert.equal(stored(), 0);
+    t.mock.timers.setTime(Date.now() + 180_001); // past the cooldown: the next one tries
   }
-  await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, boom); // the cron fails quietly, stores nothing
-  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
-  assert.equal((await today(env, fakeClient(ok(dayReply())).make)).status, 200);
+  assert.equal(calls, 4);
+  assert.ok(logged.mock.calls.some((c) => c.arguments.join(" ") === "daily rejected"));
+  assert.ok(logged.mock.calls.every((c) => !c.arguments.join(" ").includes("secret")));
+
+  await today(env, boom); // fails again
+  const ai = fakeClient(ok(dayReply()));
+  for (let i = 0; i < 3; i++) assert.equal((await today(env, ai.make)).status, 502); // the cooldown: at once, no call
+  await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, ai.make); // the cron waits it out too
+  t.mock.timers.setTime(Date.now() + 180_000); // exactly 3 min: still cooling down
+  assert.equal((await today(env, ai.make)).status, 502);
+  assert.equal(ai.calls.length, 0);
+  t.mock.timers.setTime(Date.now() + 1);
+  assert.equal((await today(env, ai.make)).status, 200);
+  assert.equal(ai.calls.length, 1);
+  assert.equal(stored(), 1);
 });
 
 test("today: a claim left by a run that died is taken over after a while; a fresh one is not", async (t) => {
@@ -982,11 +1012,11 @@ test("today: behind the code; making the day counts against the model limit, rea
   assert.equal((await handle(post("/api/today/save", { day: "2026-12-10" }), env)).status, 200);
 });
 
-test("today: a claim is stale only past 120 s (exactly 120 s is still held, 120.001 s is taken over)", async (t) => {
+test("today: a claim is stale only past 180 s (exactly 180 s is still held, 180.001 s is taken over)", async (t) => {
   clock(t, "2026-12-10T08:00:00Z");
   const env = fakeEnv();
   const ai = fakeClient(ok(dayReply()));
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 120_000);
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 180_000);
   await worker.cron(Date.now(), env, ai.make);
   assert.equal(ai.calls.length, 0);
   t.mock.timers.setTime(Date.now() + 1);
@@ -1025,10 +1055,13 @@ test("today: empty slots, junk slot items and a 50-item slot are cleaned, not re
 test("today: an idea with a blank dish, or slots that are not an object -> 502, nothing stored", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
+  let calls = 0;
   for (const reply of [dayReply({ dish: "   " }), { ...dayReply(), slots: null }, { ...dayReply(), slots: undefined }]) {
-    assert.equal((await today(env, fakeClient(ok(reply)).make)).status, 502);
+    assert.equal((await today(env, () => ({ beta: { messages: { create: async () => (calls++, ok(reply)) } } }))).status, 502);
+    t.mock.timers.setTime(Date.now() + 180_001); // past the cooldown, so each reply reaches the check
   }
-  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+  assert.equal(calls, 3);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily WHERE data IS NOT NULL").get().n, 0);
 });
 
 test("today/save: body too big -> 413; array, null and empty body -> 400; nothing inserted", async (t) => {
@@ -1065,4 +1098,154 @@ test("today: a saved idea whose row was deleted is not shown as saved, and the n
   assert.equal((await (await today(env)).json()).idea.row_id, null);
   const saved = await (await handle(post("/api/today/save", { day: "2026-12-10" }), env)).json();
   assert.equal(saved.dish, "Empanadas de atún");
+});
+
+// Runs `p` while moving the mocked clock (Date and setTimeout) 2 s at a time, like the wait loop's poll.
+async function drive(t, p) {
+  let done = false;
+  p.finally(() => (done = true));
+  for (let i = 0; !done && i < 1000; i++) {
+    await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(2000);
+  }
+  return p;
+}
+
+test("today: a phone waiting for another run gives up at about 52 s with the 502, without calling the model", async (t) => {
+  const start = new Date("2026-12-10T12:00:00Z").getTime();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  const env = fakeEnv();
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(start); // held by a run that is still asking
+  const ai = fakeClient(ok(dayReply()));
+  const res = await drive(t, today(env, ai.make));
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /idea/);
+  assert.equal(ai.calls.length, 0);
+  assert.ok(Date.now() - start >= 52_000 && Date.now() - start < 60_000, `${Date.now() - start} ms`);
+  assert.equal(env.db.prepare("SELECT failed_at FROM daily").get().failed_at, null); // a waiter marks nothing
+});
+
+test("today: a claim that goes stale while a phone waits is taken over by that phone, not waited out", async (t) => {
+  const start = new Date("2026-12-10T12:00:00Z").getTime();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  const env = fakeEnv();
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(start - 170_000); // stale in 10 s
+  const ai = fakeClient(ok(dayReply()));
+  const res = await drive(t, today(env, ai.make));
+  assert.equal(res.status, 200);
+  assert.equal(ai.calls.length, 1);
+  assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
+  assert.deepEqual(days(env), ["2026-12-10"]);
+});
+
+test("today: a run taken over as dead cannot write the day or mark it failed; the run that took it over writes it", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const hang = () => {
+    const h = {};
+    h.make = () => ({ beta: { messages: { create: () => new Promise((r) => (h.release = r)) } } });
+    return h;
+  };
+  const tick = () => new Promise((r) => setImmediate(r));
+  const dead = hang(), live = hang();
+  const first = today(env, dead.make); // takes the claim, then hangs in the model call
+  while (!dead.release) await tick();
+  t.mock.timers.setTime(Date.now() + 180_001); // its claim looks dead now
+  const second = worker.cron(Date.now(), env, live.make); // takes it over, asks the model
+  while (!live.release) await tick();
+  dead.release({ stop_reason: "refusal", content: [] }); // the old run fails: it must not mark the new run's claim failed
+  await first;
+  assert.equal(env.db.prepare("SELECT failed_at FROM daily").get().failed_at, null);
+  live.release(ok(dayReply({ dish: "Tarta de jamón" })));
+  await second;
+  assert.equal(JSON.parse(env.db.prepare("SELECT data FROM daily").get().data).idea.dish, "Tarta de jamón");
+});
+
+test("today: a run taken over as dead that answers first does not write; the day is the new run's", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const releases = [];
+  const make = () => ({ beta: { messages: { create: () => new Promise((r) => releases.push(r)) } } });
+  const tick = () => new Promise((r) => setImmediate(r));
+  const first = today(env, make);
+  while (releases.length < 1) await tick();
+  t.mock.timers.setTime(Date.now() + 180_001);
+  const second = today(env, make);
+  while (releases.length < 2) await tick();
+  releases[0](ok(dayReply({ dish: "Pizza vieja" })));
+  await first;
+  assert.equal(env.db.prepare("SELECT data FROM daily").get().data, null);
+  releases[1](ok(dayReply({ dish: "Tarta de jamón" })));
+  assert.equal((await (await second).json()).idea.dish, "Tarta de jamón");
+  assert.equal(JSON.parse(env.db.prepare("SELECT data FROM daily").get().data).idea.dish, "Tarta de jamón");
+});
+
+test("today: only the phone that makes the day is charged the model limit; a phone waiting for it is not", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = { ...fakeEnv(), MODEL_LIMIT: limiter(1) };
+  const make = () => ({ beta: { messages: { create: async () => { await new Promise((r) => setTimeout(r, 50)); return ok(dayReply()); } } } });
+  const [a, b] = await Promise.all([today(env, make), today(env, make)]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(env.MODEL_LIMIT.keys.length, 1);
+});
+
+test("today: the run that makes the day goes to ctx.waitUntil, so it finishes if the phone goes away; reading does not", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const kept = [];
+  const ctx = { waitUntil: (p) => kept.push(p) };
+  const ai = fakeClient(ok(dayReply()));
+  assert.equal((await handle(req("/api/today"), env, ai.make, ctx)).status, 200);
+  assert.equal(kept.length, 1);
+  await kept[0];
+  assert.equal((await handle(req("/api/today"), env, ai.make, ctx)).status, 200);
+  assert.equal(kept.length, 1);
+});
+
+test("today: the daily call has room for a long answer (8000 tokens); the cron's waits up to 120 s; other routes keep 4000 and the client's timeout", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const seen = [];
+  const make = (reply) => () => ({ beta: { messages: { create: async (p, opts) => (seen.push([p.max_tokens, opts?.timeout]), reply) } } });
+  await today(env, make(ok(dayReply())));
+  await worker.cron(Date.UTC(2026, 11, 11, 8, 0), env, make(ok(dayReply())));
+  await handle(post("/api/suggest", { dish: "pollo" }), env, make(ok(plan())));
+  assert.deepEqual(seen, [[8000, undefined], [8000, 120_000], [4000, undefined]]);
+});
+
+test("today: a cron at another hour makes the Argentine date's day: after 06:00 ART the open one, from 00:00 to 05:59 the one about to open", async (t) => {
+  const env = fakeEnv();
+  const ai = fakeClient(ok(dayReply()));
+  await worker.cron(Date.UTC(2026, 11, 10, 13, 0), env, ai.make); // 10:00 ART on the 10th
+  await worker.cron(Date.UTC(2026, 11, 11, 3, 30), env, ai.make); // 00:30 ART on the 11th
+  assert.deepEqual(days(env), ["2026-12-10", "2026-12-11"]);
+  clock(t, "2026-12-11T08:00:00Z"); // 05:00 ART: the 11th has not opened yet
+  assert.equal((await (await today(env, ai.make)).json()).day, "2026-12-10");
+  assert.equal(ai.calls.length, 2);
+});
+
+test("cron: an error is logged by name only and rethrown, so the run shows as failed", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const env = { ...fakeEnv(), DB: { prepare: () => { throw new TypeError("secret text"); } } };
+  await assert.rejects(worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, fakeClient(ok(dayReply())).make), TypeError);
+  assert.deepEqual(logged.mock.calls.map((c) => c.arguments.join(" ")), ["daily error TypeError"]);
+});
+
+test("plans: unknown keys are dropped and long text is cut, the same for suggest and the idea of the day", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const long = "x".repeat(5000);
+  const big = { ...plan({ purpose: long, note: long, accessory: long, extra: "?" }), dish: long, assumption: long, tip: long, html: "<b>" };
+  const check = (p) => {
+    assert.deepEqual(Object.keys(p).sort(), ["assumption", "dish", "steps", "tip"]);
+    assert.deepEqual(Object.keys(p.steps[0]).sort(), ["accessory", "minutes", "note", "position", "preheat_min", "program", "purpose", "temp_c"]);
+    assert.deepEqual([p.dish.length, p.assumption.length, p.tip.length, p.steps[0].purpose.length, p.steps[0].note.length, p.steps[0].accessory.length], [120, 200, 300, 60, 300, 40]);
+  };
+  const out = await (await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(big)).make)).json();
+  const { id, favorite, note, recipe: r, recipe_src, ...asked } = out;
+  check(asked);
+  check(JSON.parse(env.db.prepare("SELECT plan FROM history").get().plan));
+  const day = await (await today(env, fakeClient(ok(dayReply({ plan: big }))).make)).json();
+  check(day.idea.plan);
 });

@@ -109,6 +109,28 @@ export function validatePlan(plan) {
   );
 }
 
+// The plan as stored and shown, for every route: checked, unknown keys dropped, text cut well above what the prompt asks.
+// Answers null if it fails the check.
+export function cleanPlan(plan) {
+  if (!validatePlan(plan)) return null;
+  const cut = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  return {
+    dish: cut(plan.dish, 120),
+    assumption: cut(plan.assumption, 200),
+    steps: plan.steps.map((s) => ({
+      program: s.program,
+      purpose: cut(s.purpose, 60),
+      temp_c: s.temp_c,
+      minutes: s.minutes,
+      position: s.position,
+      preheat_min: s.preheat_min,
+      accessory: cut(s.accessory, 40),
+      note: cut(s.note, 300),
+    })),
+    tip: cut(plan.tip, 300),
+  };
+}
+
 // Recipe for a plan (docs/design-features.md 11.8). The oven numbers stay in the plan: steps only point at it.
 // Shared by the recipe of a plan and the idea of the day.
 const RECIPE_RULES = `- "servings": cuánto rinde, corto (hasta 30 caracteres), a partir de la cantidad pedida. Ej.: "4 porciones", "12 empanadas".

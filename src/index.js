@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { SYSTEM_PROMPT, RESPONSE_SCHEMA, validatePlan, RECIPE_PROMPT, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, DAILY_PROMPT, DAILY_SCHEMA } from "./oven.js";
+import { SYSTEM_PROMPT, RESPONSE_SCHEMA, cleanPlan, RECIPE_PROMPT, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, DAILY_PROMPT, DAILY_SCHEMA } from "./oven.js";
 
 const json = (data, status = 200) => Response.json(data, { status });
 const fail = (status, error) => json({ error }, status);
@@ -50,22 +50,27 @@ const clean = (v) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : ""
 
 // One model call, the same way for every route. Answers the parsed JSON, or a Response to send back.
 // `err` replaces the detailed messages on routes whose screen has one error line of its own.
-async function askModel(env, makeClient, { system, content, schema, err }) {
+// `max_tokens` is a cap only (thinking, always on, shares it); `timeout` (ms) overrides the client's for this call.
+async function askModel(env, makeClient, { system, content, schema, err, max_tokens = 4000, timeout }) {
   let response;
   try {
-    response = await makeClient(env).beta.messages.create({
-      model: "claude-sonnet-5-5",
-      max_tokens: 4000, // cap only; thinking (always on) shares it
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content }],
-      output_config: { effort: "low", format: { type: "json_schema", schema } },
-    });
+    response = await makeClient(env).beta.messages.create(
+      {
+        model: "claude-sonnet-5-5",
+        max_tokens,
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",
+        system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
+        messages: [{ role: "user", content }],
+        output_config: { effort: "low", format: { type: "json_schema", schema } },
+      },
+      timeout ? { timeout } : undefined
+    );
   } catch (e) {
     console.error("anthropic error", e?.status ?? e?.name);
     return fail(502, err ?? "No pude consultar al asistente. Probá de nuevo en un rato.");
   }
+  console.log("model", response.stop_reason, response.usage?.output_tokens); // how close answers run to the cap; never content
 
   if (response.stop_reason === "refusal") return fail(502, err ?? "El asistente no quiso responder a ese pedido. Probá con otra comida.");
   if (response.stop_reason === "max_tokens") return fail(502, err ?? "La respuesta quedó cortada. Probá de nuevo.");
@@ -124,9 +129,10 @@ async function suggest(request, env, makeClient) {
   // Asking again: the note left on that row (e.g. "salió seco") steers the new plan; their own recipe goes along.
   const note = prev?.note ? `\nNota de la última vez que lo cocinaron (ajustá el plan según esto): ${prev.note}` : "";
   const mine = prev?.recipe_src === "mine" ? JSON.parse(prev.recipe) : null;
-  const plan = await askModel(env, makeClient, { system: SYSTEM_PROMPT, content: planAsk(dish, quantity, mine, note), schema: RESPONSE_SCHEMA });
-  if (plan instanceof Response) return plan;
-  if (!validatePlan(plan)) return fail(502, "El asistente sugirió algo que este horno no puede hacer. Probá de nuevo.");
+  const out = await askModel(env, makeClient, { system: SYSTEM_PROMPT, content: planAsk(dish, quantity, mine, note), schema: RESPONSE_SCHEMA });
+  if (out instanceof Response) return out;
+  const plan = cleanPlan(out);
+  if (!plan) return fail(502, "El asistente sugirió algo que este horno no puede hacer. Probá de nuevo.");
 
   const saved = JSON.stringify(plan);
   // A recipe the assistant wrote belongs to the old plan and goes; their own text stays (11.5).
@@ -174,9 +180,10 @@ async function addRecipe(request, env, makeClient) {
   if (mine instanceof Response) return mine;
   const { dish, recipe } = mine;
   const err = "No pude guardar la receta. Probá de nuevo.";
-  const plan = await askModel(env, makeClient, { system: SYSTEM_PROMPT, content: planAsk(dish, recipe.servings, recipe), schema: RESPONSE_SCHEMA, err });
-  if (plan instanceof Response) return plan;
-  if (!validatePlan(plan)) return fail(502, err);
+  const out = await askModel(env, makeClient, { system: SYSTEM_PROMPT, content: planAsk(dish, recipe.servings, recipe), schema: RESPONSE_SCHEMA, err });
+  if (out instanceof Response) return out;
+  const plan = cleanPlan(out);
+  if (!plan) return fail(502, err);
   const row = await env.DB.prepare(
     "INSERT INTO history (dish, quantity, plan, dish_key, quantity_key, favorite, recipe, recipe_src) VALUES (?, ?, ?, ?, ?, 1, ?, 'mine') RETURNING *"
   )
@@ -304,7 +311,10 @@ async function deleteHistory(env, id) {
 // A day of ideas runs from 6:00 to 5:59 Argentina time (UTC-3, no daylight saving): the UTC date of now - 9 h.
 const dayOf = (ms) => new Date(ms - 9 * 3600e3).toISOString().slice(0, 10);
 const DAY_ERR = "No pude armar la idea de hoy. Probá de nuevo en un rato.";
-const CLAIM_STALE = 120_000; // a claim with no data this old is from a run that died (the model call times out at 50 s)
+const CLAIM_STALE = 180_000; // a claim with no data this old is from a run that died (the cron's model call times out at 120 s)
+const COOLDOWN = 180_000; // after a failed run, no new paid call for this long: every open gets the error at once
+const WAIT = 52_000; // a phone waits for another run about as long as its own model call could take (50 s)
+const POLL = 2_000;
 const WEEKDAYS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
 const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const SEASONS = ["verano", "otoño", "invierno", "primavera"]; // southern hemisphere, by month: dic-feb, mar-may, jun-ago, sep-nov
@@ -345,10 +355,10 @@ function cleanDay(out, saved) {
     const recipe = row.recipe ? JSON.parse(row.recipe) : cleanRecipe(idea.recipe, plan);
     made = { dish: dish32(row.dish), plan, recipe, recipe_src: row.recipe ? row.recipe_src : recipe && "sonnet" };
   } else {
-    if (!validatePlan(idea.plan)) return null;
-    const recipe = cleanRecipe(idea.recipe, idea.plan);
+    const plan = cleanPlan(idea.plan);
+    const recipe = plan && cleanRecipe(idea.recipe, plan);
     if (!recipe) return null;
-    made = { dish: dish32(idea.dish), plan: idea.plan, recipe, recipe_src: "sonnet" };
+    made = { dish: dish32(idea.dish), plan, recipe, recipe_src: "sonnet" };
   }
   if (!made.dish) return null;
   const ids = new Set(saved.map((r) => r.id));
@@ -361,37 +371,54 @@ function cleanDay(out, saved) {
   return { data: { idea: made, slots: clipped }, row_id: row ? row.id : null };
 }
 
+// Takes the day for this run: no row yet, a claim from a run that died, or a failure past its cooldown.
+const claim = (env, day, now) =>
+  env.DB.prepare(
+    "INSERT INTO daily (day, claimed_at) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET claimed_at = excluded.claimed_at, failed_at = NULL " +
+      "WHERE data IS NULL AND ((failed_at IS NULL AND claimed_at < ?) OR failed_at < ?) RETURNING day"
+  )
+    .bind(day, now, now - CLAIM_STALE, now - COOLDOWN)
+    .first();
+
 // Makes the day once. The row is claimed before the model call, so two phones (or the cron and a phone) pay once.
-// Answers true when written, a Response on failure (nothing stored), null when another run holds the day and `wait` is off.
-async function makeDay(env, makeClient, day, wait) {
-  const now = Date.now();
-  const claimed = await env.DB.prepare(
-    "INSERT INTO daily (day, claimed_at) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET claimed_at = excluded.claimed_at WHERE data IS NULL AND claimed_at < ? RETURNING day"
-  ).bind(day, now, now - CLAIM_STALE).first();
-  if (!claimed) {
-    if (!wait) return null;
-    // Another phone is asking: wait for its answer (up to about the model's 50 s timeout), not a second call.
-    for (let i = 0; i < 110; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      const r = await env.DB.prepare("SELECT data FROM daily WHERE day = ?").bind(day).first();
-      if (r?.data) return true;
-      if (!r) break; // that run failed and let go
-    }
-    return fail(502, DAY_ERR);
+// Answers true when this run wrote the day; false when another run wrote it, or holds it and `wait` is off; a Response on failure.
+// `limit` is charged only by the run that takes the day, so a phone that waits for another is not.
+async function makeDay(env, makeClient, day, { wait = false, limit, timeout } = {}) {
+  const deadline = Date.now() + WAIT;
+  let now;
+  for (;;) {
+    now = Date.now();
+    if (await claim(env, day, now)) break;
+    const r = await env.DB.prepare("SELECT data, failed_at FROM daily WHERE day = ?").bind(day).first();
+    if (r?.data) return false;
+    if (r?.failed_at != null) return fail(502, DAY_ERR); // failed a moment ago: no new call until the cooldown ends
+    if (!wait) return false;
+    if (Date.now() >= deadline) return fail(502, DAY_ERR);
+    await new Promise((res) => setTimeout(res, POLL)); // another run is asking: wait for its answer, or take over if it dies
+  }
+  // Every write after the claim is scoped to it: a run taken over as dead can no longer touch the day.
+  const mine = (sql, ...args) => env.DB.prepare(sql).bind(...args, day, now).first();
+  if (limit && !(await allowed(limit, "model"))) {
+    await mine("DELETE FROM daily WHERE day = ? AND claimed_at = ? AND data IS NULL RETURNING day");
+    return fail(429, TOO_MANY);
   }
   const { results: saved } = await env.DB.prepare(
     "SELECT id, dish, quantity, plan, recipe, recipe_src FROM history WHERE favorite = 1 ORDER BY id DESC LIMIT 40"
   ).all();
-  const out = await askModel(env, makeClient, { system: DAILY_PROMPT, content: await dailyAsk(env, day, saved), schema: DAILY_SCHEMA, err: DAY_ERR });
+  const out = await askModel(env, makeClient, {
+    system: DAILY_PROMPT, content: await dailyAsk(env, day, saved), schema: DAILY_SCHEMA, err: DAY_ERR, max_tokens: 8000, timeout,
+  });
   const made = out instanceof Response ? null : cleanDay(out, saved);
   if (!made) {
-    await env.DB.prepare("DELETE FROM daily WHERE day = ? AND data IS NULL RETURNING day").bind(day).first();
+    if (!(out instanceof Response)) console.error("daily rejected");
+    // Kept as failed, not deleted: the next open answers the error at once instead of paying for another call right away.
+    await mine("UPDATE daily SET failed_at = ? WHERE day = ? AND claimed_at = ? AND data IS NULL RETURNING day", Date.now());
     return out instanceof Response ? out : fail(502, DAY_ERR);
   }
-  await env.DB.prepare("UPDATE daily SET data = ?, row_id = ? WHERE day = ? AND data IS NULL RETURNING day")
-    .bind(JSON.stringify(made.data), made.row_id, day)
-    .first();
-  return true;
+  const wrote = await mine(
+    "UPDATE daily SET data = ?, row_id = ? WHERE day = ? AND claimed_at = ? AND data IS NULL RETURNING day", JSON.stringify(made.data), made.row_id
+  );
+  return !!wrote;
 }
 
 // row_id only while that row is still in Recetas: taken out or deleted, the idea opens v-today again (6.1).
@@ -400,13 +427,14 @@ const readDay = (env, day) =>
     .bind(day)
     .first();
 
-async function getToday(env, makeClient) {
+async function getToday(env, makeClient, ctx) {
   const day = dayOf(Date.now());
   let row = await readDay(env, day);
   if (!row) {
-    // Only making the day costs a model call, so only this branch counts against the limit.
-    if (!(await allowed(env.MODEL_LIMIT, "model"))) return fail(429, TOO_MANY);
-    const made = await makeDay(env, makeClient, day, true);
+    // A run that took the day finishes and writes it even if the phone goes away (the other phone then reads it).
+    const run = makeDay(env, makeClient, day, { wait: true, limit: env.MODEL_LIMIT });
+    ctx?.waitUntil(run.catch(() => {}));
+    const made = await run;
     if (made instanceof Response) return made;
     row = await readDay(env, day);
     if (!row) return fail(502, DAY_ERR);
@@ -430,31 +458,34 @@ async function saveToday(request, env) {
   }
   const { idea } = JSON.parse(d.data);
   const servings = idea.recipe?.servings ?? "";
-  const row = await env.DB.prepare(
-    "INSERT INTO history (dish, quantity, plan, dish_key, quantity_key, favorite, recipe, recipe_src) VALUES (?, ?, ?, ?, ?, 1, ?, ?) RETURNING *"
-  )
-    .bind(idea.dish, servings, JSON.stringify(idea.plan), key(idea.dish), key(servings), idea.recipe ? JSON.stringify(idea.recipe) : null, idea.recipe ? idea.recipe_src : null)
-    .first();
-  const linked = await env.DB.prepare("UPDATE daily SET row_id = ? WHERE day = ? AND row_id IS ? RETURNING day").bind(row.id, day, d.row_id).first();
-  if (linked) return json(toRow(row));
+  // Insert and link in one transaction, only while the day is still linked as read above: if the other phone saved it
+  // meanwhile, neither runs. The new row has the highest id (AUTOINCREMENT, migration 0005).
+  const [{ results: [row] }] = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO history (dish, quantity, plan, dish_key, quantity_key, favorite, recipe, recipe_src) SELECT ?, ?, ?, ?, ?, 1, ?, ? " +
+        "WHERE EXISTS (SELECT 1 FROM daily WHERE day = ? AND row_id IS ?) RETURNING *"
+    ).bind(idea.dish, servings, JSON.stringify(idea.plan), key(idea.dish), key(servings), idea.recipe ? JSON.stringify(idea.recipe) : null, idea.recipe ? idea.recipe_src : null, day, d.row_id),
+    env.DB.prepare("UPDATE daily SET row_id = (SELECT MAX(id) FROM history) WHERE day = ? AND row_id IS ?").bind(day, d.row_id),
+  ]);
+  if (row) return json(toRow(row));
   // The other phone saved it meanwhile: keep theirs.
-  await env.DB.prepare("DELETE FROM history WHERE id = ? RETURNING id").bind(row.id).first();
   const won = await env.DB.prepare("SELECT * FROM history WHERE id = (SELECT row_id FROM daily WHERE day = ?)").bind(day).first();
   return won ? json(toRow(won)) : fail(409, "Probá de nuevo.");
 }
 
-// The daily job (wrangler.jsonc triggers.crons). It runs before 6:00 in Argentina, so it makes the day about to open:
-// the Argentine date of that moment. A second run, or a day a phone already made, does nothing. No model limit here.
+// The daily job (wrangler.jsonc triggers.crons). A second run, or a day a phone already made, does nothing. No model limit here.
 export async function cron(scheduledTime, env, makeClient = makeAnthropic) {
-  const day = new Date(scheduledTime - 3 * 3600e3).toISOString().slice(0, 10);
+  // dayOf 6 h later is the Argentine calendar date: from 00:00 to 05:59 ART the day about to open, after 06:00 the open one.
+  const day = dayOf(scheduledTime + 6 * 3600e3);
   try {
     if (await readDay(env, day)) return;
-    const made = await makeDay(env, makeClient, day, false);
+    const made = await makeDay(env, makeClient, day, { timeout: 120_000 }); // no phone waits on it: room for a long answer
     if (made instanceof Response) return console.error("daily failed", made.status);
     if (made !== true) return;
     // Unit 3 sends the push here (title `Hoy: <dish>`, opens /?v=today), once the day is written.
   } catch (err) {
     console.error("daily error", err?.name);
+    throw err; // the invocation shows as failed in the Cron Events log
   }
 }
 
@@ -464,7 +495,7 @@ const TOO_MANY = "Demasiados pedidos seguidos. Esperá un minuto y probá de nue
 
 const makeAnthropic = (e) => new Anthropic({ apiKey: e.ANTHROPIC_API_KEY, timeout: 50_000, maxRetries: 0 }); // one attempt: a retry bills twice and can outlast the page's 60 s abort
 
-export async function handle(request, env, makeClient = makeAnthropic) {
+export async function handle(request, env, makeClient = makeAnthropic, ctx) {
   try {
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith("/api/")) return fail(404, "No encontrado.");
@@ -481,7 +512,7 @@ export async function handle(request, env, makeClient = makeAnthropic) {
     if (pathname === "/api/history" && method === "GET") return await listHistory(env);
     if (pathname === "/api/history" && method === "POST") return await addRecipe(request, env, makeClient);
     if (pathname === "/api/recipe/read" && method === "POST") return await readRecipe(request, env, makeClient);
-    if (pathname === "/api/today" && method === "GET") return await getToday(env, makeClient);
+    if (pathname === "/api/today" && method === "GET") return await getToday(env, makeClient, ctx);
     if (pathname === "/api/today/save" && method === "POST") return await saveToday(request, env);
     const recipeMatch = pathname.match(/^\/api\/history\/(\d{1,15})\/recipe$/);
     if (recipeMatch && method === "POST") return await rowRecipe(env, makeClient, Number(recipeMatch[1]));
@@ -496,6 +527,6 @@ export async function handle(request, env, makeClient = makeAnthropic) {
 }
 
 export default {
-  fetch: (request, env) => handle(request, env),
+  fetch: (request, env, ctx) => handle(request, env, makeAnthropic, ctx),
   scheduled: (controller, env, ctx) => ctx.waitUntil(cron(controller.scheduledTime, env)),
 };
