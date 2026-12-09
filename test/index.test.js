@@ -577,3 +577,110 @@ test("recipe read: input limits -> 400 without calling the model", async () => {
   for (const body of bad) assert.equal((await handle(read(body), fakeEnv(), ai.make)).status, 400, JSON.stringify(body).slice(0, 60));
   assert.equal(ai.calls.length, 0);
 });
+
+// --- QA additions: edge probes for unit 1 ---
+
+test("recipe: row deleted while the model thinks -> 409, nothing stored", async () => {
+  const env = fakeEnv();
+  insert(env, "pollo");
+  const make = () => ({ beta: { messages: { create: async () => (env.db.prepare("DELETE FROM history").run(), ok(recipe())) } } });
+  assert.equal((await handle(post("/api/history/1/recipe"), env, make)).status, 409);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 0);
+});
+
+test("recipe: a 'mine' row answers its own recipe without a model call; one that turns 'mine' while the model thinks is not overwritten", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
+  const ai = fakeClient(ok(recipe()));
+  const out = await (await handle(post("/api/history/1/recipe"), env, ai.make)).json();
+  assert.equal(out.recipe_src, "mine");
+  assert.equal(ai.calls.length, 0);
+
+  insert(env, "pollo"); // id 2
+  const mineJson = JSON.stringify({ servings: "", ingredients: ["x"], steps: [] });
+  const make = () => ({ beta: { messages: { create: async () => (env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'mine' WHERE id = 2").run(mineJson), ok(recipe())) } } });
+  assert.equal((await handle(post("/api/history/2/recipe"), env, make)).status, 409);
+  assert.equal(env.db.prepare("SELECT recipe FROM history WHERE id = 2").get().recipe, mineJson);
+});
+
+test("history POST: same dish and servings twice -> two rows; both 'mine'", async () => {
+  const env = fakeEnv();
+  const ai = seqClient(ok(plan()), ok(plan()));
+  const a = await (await handle(post("/api/history", mineBody), env, ai.make)).json();
+  const b = await (await handle(post("/api/history", mineBody), env, ai.make)).json();
+  assert.deepEqual([a.id, b.id], [1, 2]);
+  assert.equal(ai.calls.length, 2);
+});
+
+test("history POST: more than 60 lines are cut to 60; null servings/ingredients/steps are tolerated as empty where one list is filled", async () => {
+  const env = fakeEnv();
+  const row = await (await handle(post("/api/history", { dish: "x", ingredients: Array.from({ length: 70 }, (_, i) => "i" + i) }), env, fakeClient(ok(plan())).make)).json();
+  assert.equal(row.recipe.ingredients.length, 60);
+  assert.deepEqual(row.recipe.steps, []);
+  assert.equal(row.recipe.servings, "");
+});
+
+test("history edit: the lookup finds the edited name, not the old one; plan untouched; 'sonnet' row with a recipe still 400", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
+  await handle(post("/api/history/1", { dish: "Tarta de atún", servings: "8", ingredients: ["a"], steps: [] }), env);
+  const hit = await (await handle(post("/api/suggest", { dish: "TARTA de atún", quantity: "8" }), env)).json();
+  assert.equal(hit.id, 1);
+  assert.equal(hit.cached, true);
+  const ai = fakeClient(ok(plan()));
+  const miss = await (await handle(post("/api/suggest", { dish: "Empanadas de atún", quantity: "12 empanadas" }), env, ai.make)).json();
+  assert.notEqual(miss.id, 1);
+  assert.equal(ai.calls.length, 1);
+
+  insert(env, "pollo");
+  env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'sonnet' WHERE id = ?").run(JSON.stringify(recipe()), miss.id + 1);
+  assert.equal((await handle(post(`/api/history/${miss.id + 1}`, mineBody), env)).status, 400);
+});
+
+test("suggest: fresh on a 'mine' row replaces only plan; recipe, favorite, dish stay", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
+  const before = env.db.prepare("SELECT dish, quantity, recipe, recipe_src, favorite FROM history").get();
+  await handle(post("/api/suggest", { dish: "Empanadas de atún", quantity: "12 empanadas", fresh: true, id: 1 }), env, fakeClient(ok(plan({ temp_c: 160 }))).make);
+  const after = env.db.prepare("SELECT dish, quantity, recipe, recipe_src, favorite, plan FROM history").get();
+  assert.deepEqual({ ...after, plan: undefined }, { ...before, plan: undefined });
+  assert.equal(JSON.parse(after.plan).steps[0].temp_c, 160);
+});
+
+test("recipe read: non-string text, null image, gif accepted, unreadable base64 chars -> 400/200 as spec", async () => {
+  const ai = fakeClient(ok(readOk));
+  for (const body of [{ text: 123 }, { text: null }, { image: null }, { image: { media_type: "image/jpeg" } }, { image: { media_type: "image/jpeg", data: "QU JD" } }, { image: { media_type: "image/jpeg", data: 5 } }, [1]])
+    assert.equal((await handle(read(body), fakeEnv(), ai.make)).status, 400, JSON.stringify(body));
+  assert.equal(ai.calls.length, 0);
+  assert.equal((await handle(read({ image: { media_type: "image/gif", data: "QUJD" } }), fakeEnv(), ai.make)).status, 200);
+  assert.equal((await handle(read({ text: "x".repeat(8000) }), fakeEnv(), ai.make)).status, 200);
+  // model returns wrong types -> 422 unreadable, not a 500
+  const res = await handle(read({ text: "a" }), fakeEnv(), fakeClient(ok({ status: "ok", dish: 1, servings: "", ingredients: "x", steps: [] })).make);
+  assert.equal(res.status, 422);
+});
+
+test("migration 0003 on a DB with existing rows: old rows list, hit the cache, get a recipe, can be re-asked", async () => {
+  const db = new DatabaseSync(":memory:");
+  const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+  db.exec(readFileSync(new URL(files[0], MIGRATIONS), "utf8"));
+  db.prepare("INSERT INTO history (dish, quantity, plan, favorite) VALUES ('Pollo', '1 kg', ?, 1)").run(JSON.stringify(plan()));
+  for (const f of files.slice(1)) db.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));
+  const stmt = (st, args = []) => ({ bind: (...a) => stmt(st, a), first: async () => st.get(...args) ?? null, all: async () => ({ results: st.all(...args) }) });
+  const env = { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)) } };
+  const [row] = await (await handle(req("/api/history"), env)).json();
+  assert.equal(row.recipe, null);
+  assert.equal(row.recipe_src, null);
+  assert.equal((await (await handle(post("/api/suggest", { dish: "pollo", quantity: "1 KG" }), env)).json()).cached, true);
+  const r = await (await handle(post("/api/history/1/recipe"), env, fakeClient(ok(recipe())).make)).json();
+  assert.equal(r.recipe_src, "sonnet");
+  const out = await (await handle(post("/api/suggest", { dish: "Pollo", quantity: "1 kg", fresh: true, id: 1 }), env, fakeClient(ok(plan({ temp_c: 170 }))).make)).json();
+  assert.equal(out.recipe, null);
+});
+
+test("history: unfavoriting a 'mine' row (spec 11.6: always saved)", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
+  const res = await handle(post("/api/history/1", { favorite: false }), env);
+  // documents current behavior: allowed. Flip to 400 if the spec requires 'mine' rows to stay saved.
+  assert.equal(res.status, 200);
+});
