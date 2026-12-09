@@ -94,10 +94,13 @@ export const RESPONSE_SCHEMA = {
 
 // Server-side check: structured output guarantees shape; this guards ranges.
 export function validatePlan(plan) {
+  const str = (v) => typeof v === "string";
   if (!plan || !Array.isArray(plan.steps) || plan.steps.length > 4) return false;
+  if (!str(plan.dish) || !str(plan.tip) || !str(plan.assumption)) return false;
   return plan.steps.every(
     (s) =>
-      PROGRAMS[s.program] &&
+      s && str(s.purpose) && str(s.note) &&
+      Object.hasOwn(PROGRAMS, s.program) &&
       POSITIONS.includes(s.position) &&
       Number.isInteger(s.temp_c) && s.temp_c >= TEMP_MIN && s.temp_c <= TEMP_MAX &&
       Number.isInteger(s.minutes) && s.minutes >= 1 && s.minutes <= TIME_MAX &&

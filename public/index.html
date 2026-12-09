@@ -120,6 +120,7 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .meta{margin:8px 0 18px;display:grid;gap:4px}
 .cached{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-4px 0 16px}
 .cached .btn{min-height:44px;padding:0 14px;font-size:15px}
+.quiet{display:block;min-height:44px;margin:14px auto 0;padding:0 14px;border:0;background:none;color:var(--ink-2);font:inherit;font-size:15px;text-decoration:underline}
 .meta .sum{color:var(--ink);font-weight:700}
 .step{margin-bottom:16px}
 .step h3{display:flex;align-items:center;gap:10px;padding-bottom:11px;border-bottom:2px solid var(--margin);font:700 21px/1.2 var(--f-display)}
@@ -263,7 +264,7 @@ li:last-child>.row{border-bottom:0}
       <h1 tabindex="-1"><label for="dish">¿Qué cocinamos hoy?</label></h1>
       <input class="field" id="dish" name="dish" type="text" placeholder="Ej.: pollo con papas" autocomplete="off" enterkeyhint="go" maxlength="120" required>
       <label class="lbl" for="qty">Cantidad (opcional)</label>
-      <input class="field" id="qty" name="quantity" type="text" placeholder="Ej.: para 4, o 1 kg" autocomplete="off" enterkeyhint="go" maxlength="80">
+      <input class="field" id="qty" name="quantity" type="text" placeholder="Ej.: para 4, o 1 kg" autocomplete="off" enterkeyhint="go" maxlength="60">
       <button class="btn btn-main btn-wide" id="ask-btn">Ver cómo hornearlo</button>
     </form>
     <p class="err" id="ask-err" role="alert" hidden></p>
@@ -308,6 +309,7 @@ li:last-child>.row{border-bottom:0}
       <button class="btn btn-wide" type="button" id="fav" aria-pressed="false">
         <svg aria-hidden="true"><use href="#i-star"/></svg><span id="fav-txt">Guardar en favoritos</span>
       </button>
+      <button class="quiet" type="button" id="del">Borrar del cuaderno</button>
     </div>
   </section>
 
@@ -365,13 +367,14 @@ li:last-child>.row{border-bottom:0}
 'use strict';
 /* API contract this page codes against (the backend is built to match):
    every request sends X-Hornero-Code; any 401 clears the stored code and shows the gate.
-   POST /api/suggest {dish, quantity, fresh?} -> the plan at top level plus id: {id, dish, assumption, steps[], tip}, or {error}.
+   POST /api/suggest {dish, quantity, fresh?} -> the plan at top level plus {id, favorite, note}: {id, dish, assumption, steps[], tip, favorite, note}, or {error}.
                                           If the same dish+quantity was asked before it answers from history, adding
-                                          {cached: true, favorite, note}; fresh: true forces a new answer.
+                                          {cached: true}; fresh: true forces a new answer that replaces that row's plan (same id).
    GET  /api/history                   -> [{id, dish, quantity, plan, favorite, note, created_at}], newest first.
                                           plan may be an object or a JSON string; favorite may be 0/1;
                                           created_at may be ISO, "YYYY-MM-DD HH:MM:SS" (read as UTC) or epoch.
    POST /api/history/:id {favorite?, note?} -> any 2xx; the body is ignored.
+   DELETE /api/history/:id             -> any 2xx; the body is ignored.
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
 
@@ -419,17 +422,23 @@ let bookErr = '';
 class AuthError extends Error {}
 const keep = () => { if (!DEMO) try { localStorage.setItem(CACHE, JSON.stringify(rows)); } catch {} }; // full or blocked storage only costs the instant paint
 
-async function api(path, body) {
-  if (DEMO) return demoApi(path, body);
+async function api(path, body, method = body ? 'POST' : 'GET') {
+  if (DEMO) return demoApi(path, body, method);
   let res;
+  // the server gives up on the assistant before this; past it the phone would just spin
+  const ctl = new AbortController();
+  const timer = path === '/api/suggest' ? setTimeout(() => ctl.abort(), 60000) : 0;
   try {
     res = await fetch(path, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: { ...(body && { 'Content-Type': 'application/json' }), 'X-Hornero-Code': localStorage.getItem(KEY) || '' },
       body: body ? JSON.stringify(body) : undefined,
+      signal: ctl.signal,
     });
   } catch {
-    throw new Error('No hay conexión. Revisá el wifi y probá de nuevo.');
+    throw new Error(ctl.signal.aborted ? 'Tardó demasiado. Probá de nuevo.' : 'No hay conexión. Revisá el wifi y probá de nuevo.');
+  } finally {
+    clearTimeout(timer);
   }
   if (res.status === 401) {
     localStorage.removeItem(KEY);
@@ -461,7 +470,8 @@ async function loadHistory() {
 }
 
 /* Views */
-function show(view) {
+let bookY = 0; // notebook scroll, restored when coming back from a plan
+function show(view, back) {
   for (const v of ['gate', 'home', 'plan', 'book']) $('v-' + v).hidden = v !== view;
   $('tabs').hidden = view === 'gate';
   $('back').hidden = view !== 'plan';
@@ -469,8 +479,9 @@ function show(view) {
   for (const t of document.querySelectorAll('.tab')) {
     if (t.dataset.go === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   }
-  scrollTo(0, 0);
   $('v-' + view).querySelector('h1').focus({ preventScroll: true });
+  if (back && view === 'book') { renderBook(); scrollTo(0, bookY); return; } // repaint local changes, no refetch
+  scrollTo(0, 0);
   if (view === 'book') refreshBook();
 }
 
@@ -546,7 +557,8 @@ function summary(steps) {
   return (steps.length === 1 ? '1 paso' : steps.length + ' pasos') + ', ' + cook + ' min de horno' + (pre ? ' más ' + pre + ' de precalentado' : '') + '.';
 }
 
-function openPlan(row, origin) {
+function openPlan(row, origin, cached) {
+  if (origin === 'book') bookY = scrollY;
   current = row;
   from = origin;
   $('back').textContent = origin === 'book' ? 'Cuaderno' : 'Cocinar';
@@ -571,7 +583,7 @@ function openPlan(row, origin) {
   $('plan-tip').hidden = !steps.length || !plan.tip;
   $('plan-tip-text').textContent = plan.tip || '';
 
-  $('plan-cached').hidden = !row.cached;
+  $('plan-cached').hidden = !cached && origin !== 'book'; // "Preguntar de nuevo" for any saved plan
   // a saved note is the first thing to read before cooking it again
   if (row.note) box.before($('note-sec')); else $('plan-own').prepend($('note-sec'));
   $('plan-own').hidden = row.id == null;
@@ -596,20 +608,49 @@ function paintNote(editing) {
   if (editing) { $('note-input').value = note; $('note-input').focus(); }
 }
 
-const update = (row, patch) => api('/api/history/' + encodeURIComponent(row.id), patch);
+const update = (id, patch) => api('/api/history/' + encodeURIComponent(id), patch);
+// Applied by id after the server says yes: a history refresh that landed mid-save swapped the objects.
+function patchRow(id, patch) {
+  const r = rows && rows.find((x) => x.id === id);
+  if (r) Object.assign(r, patch);
+  if (current && current.id === id) Object.assign(current, patch);
+  keep();
+  if (!$('v-book').hidden) renderBook();
+}
 
 $('fav').addEventListener('click', async () => {
-  const row = current;
-  row.favorite = !row.favorite;
+  const id = current.id, favorite = !current.favorite;
+  current.favorite = favorite;
   paintFav();
+  $('fav').disabled = true;
   try {
-    await update(row, { favorite: row.favorite });
-    keep();
-    toast(row.favorite ? 'Guardado en favoritos' : 'Sacado de favoritos');
+    await update(id, { favorite });
+    patchRow(id, { favorite });
+    toast(favorite ? 'Guardado en favoritos' : 'Sacado de favoritos');
   } catch (e) {
-    row.favorite = !row.favorite;
-    if (current === row) paintFav();
+    if (current && current.id === id) current.favorite = !favorite;
+    patchRow(id, { favorite: !favorite });
     if (!(e instanceof AuthError)) toast(e.message);
+  } finally {
+    $('fav').disabled = false;
+    if (current && current.id === id) paintFav();
+  }
+});
+
+$('del').addEventListener('click', async () => {
+  const { id } = current;
+  if (!confirm('¿Borrar ' + $('plan-dish').textContent + ' del cuaderno?')) return;
+  $('del').disabled = true;
+  try {
+    await api('/api/history/' + encodeURIComponent(id), null, 'DELETE');
+    if (rows) rows = rows.filter((r) => r.id !== id);
+    keep();
+    show('book', from === 'book');
+    toast('Borrado del cuaderno');
+  } catch (e) {
+    if (!(e instanceof AuthError)) toast(e.message);
+  } finally {
+    $('del').disabled = false;
   }
 });
 
@@ -617,13 +658,12 @@ $('note-edit').addEventListener('click', () => paintNote(true));
 $('note-cancel').addEventListener('click', () => paintNote(false));
 $('note-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const row = current, note = $('note-input').value.trim();
+  const { id } = current, note = $('note-input').value.trim();
   $('note-save').disabled = true;
   try {
-    await update(row, { note });
-    row.note = note;
-    keep();
-    if (current === row) paintNote(false);
+    await update(id, { note });
+    patchRow(id, { note });
+    if (current && current.id === id) paintNote(false);
     toast(note ? 'Nota guardada' : 'Nota borrada');
   } catch (e) {
     // the editor stays open so what they wrote is not lost
@@ -657,13 +697,15 @@ async function ask(dish, quantity, fresh) {
     const data = await api('/api/suggest', fresh ? { dish, quantity, fresh: true } : { dish, quantity });
     if (!data || !Array.isArray(data.steps)) throw new Error('La respuesta llegó incompleta. Probá de nuevo.');
     const { id, cached, favorite, note, ...plan } = data;
-    const i = rows && id != null ? rows.findIndex((r) => r.id === id) : -1;
-    const row = { id, dish, quantity, plan, cached: !!cached, favorite: !!favorite, note: String(note ?? ''),
-      created_at: i >= 0 ? rows[i].created_at : new Date().toISOString() };
-    if (i >= 0) rows[i] = row; else if (rows && id != null) rows.unshift(row);
+    const old = rows && id != null ? rows.find((r) => r.id === id) : null;
+    // the server keeps the stored dish/quantity; a cached hit keeps its date and place
+    const row = { ...old, id, dish: old ? old.dish : dish, quantity: old ? old.quantity : quantity, plan, favorite: !!favorite, note: String(note ?? '') };
+    if (!cached) row.created_at = new Date().toISOString();
+    if (old && cached) rows[rows.indexOf(old)] = row;
+    else if (!cached && rows && id != null) rows = [row, ...rows.filter((r) => r !== old)];
     keep();
     $('ask').reset();
-    openPlan(row, 'home');
+    openPlan(row, 'home', !!cached);
   } catch (err) {
     if (!(err instanceof AuthError)) { $('ask-err').textContent = err.message; $('ask-err').hidden = false; }
   } finally {
@@ -761,7 +803,7 @@ async function refreshBook() {
 $('f-all').addEventListener('change', renderBook);
 $('f-fav').addEventListener('change', renderBook);
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => show(t.dataset.go));
-$('back').addEventListener('click', () => show(from));
+$('back').addEventListener('click', () => show(from, true));
 
 /* Gate */
 $('gate-form').addEventListener('submit', async (e) => {
@@ -830,22 +872,24 @@ function demoSeed() {
         { program: 'P08', purpose: 'Tostar', temp_c: 280, minutes: 3, position: 'A', preheat_min: 5, accessory: 'rejilla', note: 'Dalas vuelta al minuto y medio.' } ] } },
   ];
 }
-async function demoApi(path, body) {
+async function demoApi(path, body, method) {
   demo.rows = demo.rows || demoSeed();
   await new Promise((r) => setTimeout(r, 250));
   if (path === '/api/history') return structuredClone(demo.rows);
   if (path === '/api/suggest') {
-    const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
-    const old = !body.fresh && demo.rows.find((r) => same(r.dish, body.dish) && same(r.quantity, body.quantity));
-    if (old) return { id: old.id, ...structuredClone(old.plan), cached: true, favorite: !!old.favorite, note: old.note };
+    // same key as the server: trim, collapse spaces, lower case, NFC
+    const key = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC');
+    const old = demo.rows.find((r) => key(r.dish) === key(body.dish) && key(r.quantity) === key(body.quantity));
+    if (old && !body.fresh) return { id: old.id, ...structuredClone(old.plan), cached: true, favorite: !!old.favorite, note: old.note };
     await new Promise((r) => setTimeout(r, 2600));
-    const plan = demoPlan(body.dish);
-    const id = demo.next++;
-    demo.rows.unshift({ id, dish: body.dish, quantity: body.quantity, plan, favorite: 0, note: '', created_at: new Date().toISOString() });
-    return { id, ...structuredClone(plan) };
+    const row = old || { id: demo.next++, dish: body.dish, quantity: body.quantity, favorite: 0, note: '' };
+    Object.assign(row, { plan: demoPlan(body.dish), created_at: new Date().toISOString() });
+    demo.rows = [row, ...demo.rows.filter((r) => r !== row)];
+    return { id: row.id, ...structuredClone(row.plan), favorite: !!row.favorite, note: row.note };
   }
   const row = demo.rows.find((r) => '/api/history/' + r.id === path);
   if (!row) throw new Error('Ese plato ya no está en el cuaderno.');
+  if (method === 'DELETE') { demo.rows = demo.rows.filter((r) => r !== row); return { id: row.id }; }
   Object.assign(row, body);
   return { ok: true };
 }

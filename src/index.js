@@ -25,7 +25,10 @@ async function readBody(request) {
   }
 }
 
-const toRow = (r) => ({ ...r, plan: JSON.parse(r.plan), favorite: r.favorite === 1 });
+// Keys are internal (cache lookup only); the API never returns them.
+const toRow = ({ dish_key, quantity_key, ...r }) => ({ ...r, plan: JSON.parse(r.plan), favorite: r.favorite === 1 });
+// Cache key: Unicode-aware, unlike SQLite lower(). Input is already trimmed and space-collapsed by clean().
+const key = (s) => s.toLowerCase().normalize("NFC");
 
 async function suggest(request, env, makeClient) {
   const body = await readBody(request);
@@ -38,17 +41,17 @@ async function suggest(request, env, makeClient) {
   if (body.quantity != null && typeof body.quantity !== "string") return fail(400, "Cantidad inválida.");
   if (quantity.length > 60) return fail(400, "La cantidad es muy larga (máximo 60 caracteres).");
 
-  // Same dish + quantity asked before: answer from history, instant and free. `fresh: true` skips it.
-  if (body.fresh !== true) {
-    const prev = await env.DB.prepare(
-      "SELECT * FROM history WHERE lower(dish) = lower(?) AND lower(quantity) = lower(?) ORDER BY favorite DESC, id DESC LIMIT 1"
-    )
-      .bind(dish, quantity)
-      .first();
-    if (prev) {
-      const row = toRow(prev);
-      return json({ id: row.id, ...row.plan, cached: true, favorite: row.favorite, note: row.note });
-    }
+  // Same dish + quantity asked before: answer from history, instant and free.
+  // `fresh: true` asks again and replaces that row's plan, keeping its id, favorite and note.
+  const dishKey = key(dish), quantityKey = key(quantity);
+  const prev = await env.DB.prepare(
+    "SELECT * FROM history WHERE dish_key = ? AND quantity_key = ? ORDER BY favorite DESC, id DESC LIMIT 1"
+  )
+    .bind(dishKey, quantityKey)
+    .first();
+  if (prev && body.fresh !== true) {
+    const row = toRow(prev);
+    return json({ id: row.id, ...row.plan, cached: true, favorite: row.favorite, note: row.note });
   }
 
   let response;
@@ -70,8 +73,9 @@ async function suggest(request, env, makeClient) {
   if (response.stop_reason === "refusal") return fail(502, "El asistente no quiso responder a ese pedido. Probá con otra comida.");
   if (response.stop_reason === "max_tokens") return fail(502, "La respuesta quedó cortada. Probá de nuevo.");
 
-  // Content can start with thinking or fallback blocks; the plan is in the text block.
-  const text = response.content.find((b) => b.type === "text")?.text;
+  // Content can start with thinking or fallback blocks (a fallback can follow text from the first model);
+  // the plan is the served model's text, the last text block.
+  const text = response.content.findLast((b) => b.type === "text")?.text;
   let plan;
   try {
     plan = JSON.parse(text);
@@ -80,14 +84,26 @@ async function suggest(request, env, makeClient) {
   }
   if (!validatePlan(plan)) return fail(502, "El asistente sugirió algo que este horno no puede hacer. Probá de nuevo.");
 
-  const { id } = await env.DB.prepare("INSERT INTO history (dish, quantity, plan) VALUES (?, ?, ?) RETURNING id")
-    .bind(dish, quantity, JSON.stringify(plan))
-    .first();
-  return json({ id, ...plan });
+  const saved = JSON.stringify(plan);
+  // The row can vanish while the model thinks (deleted from the other phone): then insert.
+  const row =
+    (prev &&
+      (await env.DB.prepare("UPDATE history SET plan = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING id, favorite, note")
+        .bind(saved, prev.id)
+        .first())) ||
+    (await env.DB.prepare(
+      "INSERT INTO history (dish, quantity, plan, dish_key, quantity_key) VALUES (?, ?, ?, ?, ?) RETURNING id, favorite, note"
+    )
+      .bind(dish, quantity, saved, dishKey, quantityKey)
+      .first());
+  return json({ id: row.id, ...plan, favorite: row.favorite === 1, note: row.note });
 }
 
 async function listHistory(env) {
-  const { results } = await env.DB.prepare("SELECT * FROM history ORDER BY id DESC LIMIT 100").all();
+  // Newest 100 plus every favorite, so an old favorite never drops out of the notebook.
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM history WHERE favorite = 1 OR id IN (SELECT id FROM history ORDER BY created_at DESC, id DESC LIMIT 100) ORDER BY created_at DESC, id DESC"
+  ).all();
   return json(results.map(toRow));
 }
 
@@ -112,18 +128,26 @@ async function deleteHistory(env, id) {
   return row ? json({ id: row.id }) : fail(404, "No existe esa entrada.");
 }
 
-export async function handle(request, env, makeClient = (e) => new Anthropic({ apiKey: e.ANTHROPIC_API_KEY })) {
-  const { pathname } = new URL(request.url);
-  if (!pathname.startsWith("/api/")) return fail(404, "No encontrado.");
-  if (!(await sameSecret(request.headers.get("X-Hornero-Code"), env.HORNERO_CODE))) return fail(401, "Código incorrecto.");
+const makeAnthropic = (e) => new Anthropic({ apiKey: e.ANTHROPIC_API_KEY, timeout: 50_000, maxRetries: 0 }); // one attempt: a retry bills twice and can outlast the page's 60 s abort
 
-  const { method } = request;
-  if (pathname === "/api/suggest" && method === "POST") return suggest(request, env, makeClient);
-  if (pathname === "/api/history" && method === "GET") return listHistory(env);
-  const match = pathname.match(/^\/api\/history\/(\d+)$/);
-  if (match && method === "POST") return updateHistory(request, env, Number(match[1]));
-  if (match && method === "DELETE") return deleteHistory(env, Number(match[1]));
-  return fail(404, "No encontrado.");
+export async function handle(request, env, makeClient = makeAnthropic) {
+  try {
+    const { pathname } = new URL(request.url);
+    if (!pathname.startsWith("/api/")) return fail(404, "No encontrado.");
+    if (!(await sameSecret(request.headers.get("X-Hornero-Code"), env.HORNERO_CODE))) return fail(401, "Código incorrecto.");
+
+    // `return await` so a rejected handler lands in the catch below.
+    const { method } = request;
+    if (pathname === "/api/suggest" && method === "POST") return await suggest(request, env, makeClient);
+    if (pathname === "/api/history" && method === "GET") return await listHistory(env);
+    const match = pathname.match(/^\/api\/history\/(\d{1,15})$/);
+    if (match && method === "POST") return await updateHistory(request, env, Number(match[1]));
+    if (match && method === "DELETE") return await deleteHistory(env, Number(match[1]));
+    return fail(404, "No encontrado.");
+  } catch (err) {
+    console.error("unhandled", err?.name, err?.message); // never request or response bodies
+    return fail(500, "Algo falló. Probá de nuevo.");
+  }
 }
 
 export default { fetch: (request, env) => handle(request, env) };
