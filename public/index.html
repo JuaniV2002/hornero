@@ -1127,7 +1127,7 @@ $('rnew-hand').addEventListener('click', () => openRedit(null, {}));
 
 const lines = (v) => v.split('\n').map((l) => l.trim()).filter(Boolean);
 const reditFields = ['r-title', 'r-yield', 'r-ing', 'r-steps'];
-let reditFlow = 0, reditSaving = false; // which form is open; one save at a time, so no duplicate row
+let reditFlow = 0, reditSaving = false, savingId = null; // which form is open; one save at a time, so no duplicate row; the row an edit save is writing
 function reditBusy(on) {
   $('redit').hidden = $('redit-drop').hidden = on && !editRow;
   $('redit-wait').hidden = !on || !!editRow; // an edit is a plain write: the button waits instead
@@ -1138,15 +1138,18 @@ function openRedit(row, f) {
   editRow = row;
   $('redit-title').textContent = row ? 'Editar receta' : 'Revisá la receta';
   $('redit-drop').textContent = row ? 'Cancelar' : 'Descartar';
+  fillRedit(f);
+  $('redit-err').hidden = true;
+  reditFlow++;
+  reditBusy(!!row && savingId === row.id); // this row's last edit is still being saved: wait, then refill
+  $('redit-save').disabled = reditSaving; // the last form's save is still out
+  show('redit');
+}
+function fillRedit(f) {
   $('r-title').value = f.title || '';
   $('r-yield').value = f.servings || '';
   $('r-ing').value = (f.ingredients || []).map(String).join('\n');
   $('r-steps').value = (f.steps || []).map(String).join('\n');
-  $('redit-err').hidden = true;
-  reditFlow++;
-  reditBusy(false);
-  $('redit-save').disabled = reditSaving; // the last form's save is still out
-  show('redit');
 }
 function leaveRedit() {
   if (editRow) { show('plan'); return; }
@@ -1165,12 +1168,15 @@ $('redit').addEventListener('submit', async (e) => {
   $('redit-err').hidden = true;
   const edit = editRow;
   reditSaving = true;
+  savingId = edit ? edit.id : null;
   reditBusy(true);
   try {
     if (edit) {
       const row = toRow(await api('/api/history/' + encodeURIComponent(edit.id), body));
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
       patchRow(edit.id, { dish: row.dish, quantity: row.quantity, recipe: row.recipe });
+      // Edit reopened on this row while saving: it shows the old text, so a second save would undo this one
+      if (flow !== reditFlow && editRow && editRow.id === edit.id) fillRedit({ title: row.dish, ...row.recipe });
       // still on the form, or already back on this plan (left while saving): show the edited recipe
       if (current && current.id === edit.id && (here() || !$('v-plan').hidden)) openPlan(current, from, true, true);
     } else {
@@ -1186,7 +1192,8 @@ $('redit').addEventListener('submit', async (e) => {
     if (!(e instanceof AuthError)) { if (here()) err(e.message); else toast(e.message); } // the form comes back with everything that was typed
   } finally {
     reditSaving = false;
-    if (flow === reditFlow) reditBusy(false); else $('redit-save').disabled = false;
+    savingId = null;
+    reditBusy(false); // whichever form is open now, this one or one opened meanwhile
   }
 });
 
