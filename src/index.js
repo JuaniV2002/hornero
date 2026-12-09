@@ -30,12 +30,26 @@ const toRow = (r) => ({ ...r, plan: JSON.parse(r.plan), favorite: r.favorite ===
 async function suggest(request, env, makeClient) {
   const body = await readBody(request);
   if (!body) return fail(400, "Pedido inválido.");
-  const dish = typeof body.dish === "string" ? body.dish.trim() : "";
-  const quantity = typeof body.quantity === "string" ? body.quantity.trim() : "";
+  const clean = (v) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : "");
+  const dish = clean(body.dish);
+  const quantity = clean(body.quantity);
   if (!dish) return fail(400, "Decime qué vas a cocinar.");
   if (dish.length > 120) return fail(400, "El nombre de la comida es muy largo (máximo 120 caracteres).");
   if (body.quantity != null && typeof body.quantity !== "string") return fail(400, "Cantidad inválida.");
   if (quantity.length > 60) return fail(400, "La cantidad es muy larga (máximo 60 caracteres).");
+
+  // Same dish + quantity asked before: answer from history, instant and free. `fresh: true` skips it.
+  if (body.fresh !== true) {
+    const prev = await env.DB.prepare(
+      "SELECT * FROM history WHERE lower(dish) = lower(?) AND lower(quantity) = lower(?) ORDER BY favorite DESC, id DESC LIMIT 1"
+    )
+      .bind(dish, quantity)
+      .first();
+    if (prev) {
+      const row = toRow(prev);
+      return json({ id: row.id, ...row.plan, cached: true, favorite: row.favorite, note: row.note });
+    }
+  }
 
   let response;
   try {

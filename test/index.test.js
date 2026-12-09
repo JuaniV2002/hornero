@@ -131,3 +131,26 @@ test("history: list, update only given fields, delete, 404s", async () => {
   assert.equal((await handle(req("/api/history/2", { method: "DELETE" }), env)).status, 404);
   assert.equal((await (await handle(req("/api/history"), env)).json()).length, 1);
 });
+
+test("suggest: repeated dish answers from history without calling Claude; fresh:true asks again", async () => {
+  const env = fakeEnv();
+  const ai = fakeClient(ok(plan()));
+  await handle(req("/api/suggest", { method: "POST", body: { dish: "Pollo  al horno", quantity: "1 kg" } }), env, ai.make);
+  await handle(req("/api/history/1", { method: "POST", body: { note: "salió seco" } }), env, ai.make);
+
+  const hit = await (await handle(req("/api/suggest", { method: "POST", body: { dish: " pollo al HORNO ", quantity: "1 KG" } }), env, ai.make)).json();
+  assert.equal(ai.calls.length, 1);
+  assert.equal(hit.cached, true);
+  assert.equal(hit.id, 1);
+  assert.equal(hit.note, "salió seco");
+  assert.deepEqual(hit.steps, plan().steps);
+
+  const otherQty = await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo al horno", quantity: "2 kg" } }), env, ai.make);
+  assert.equal(otherQty.status, 200);
+  assert.equal(ai.calls.length, 2);
+
+  const fresh = await (await handle(req("/api/suggest", { method: "POST", body: { dish: "pollo al horno", quantity: "1 kg", fresh: true } }), env, ai.make)).json();
+  assert.equal(ai.calls.length, 3);
+  assert.equal(fresh.cached, undefined);
+  assert.equal(fresh.id, 3);
+});
