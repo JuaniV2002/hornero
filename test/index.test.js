@@ -981,3 +981,88 @@ test("today: behind the code; making the day counts against the model limit, rea
   for (let i = 0; i < 3; i++) assert.equal((await today(env, ai.make)).status, 200);
   assert.equal((await handle(post("/api/today/save", { day: "2026-12-10" }), env)).status, 200);
 });
+
+test("today: a claim is stale only past 120 s (exactly 120 s is still held, 120.001 s is taken over)", async (t) => {
+  clock(t, "2026-12-10T08:00:00Z");
+  const env = fakeEnv();
+  const ai = fakeClient(ok(dayReply()));
+  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 120_000);
+  await worker.cron(Date.now(), env, ai.make);
+  assert.equal(ai.calls.length, 0);
+  t.mock.timers.setTime(Date.now() + 1);
+  await worker.cron(Date.now(), env, ai.make);
+  assert.equal(ai.calls.length, 1);
+  assert.deepEqual(days(env), ["2026-12-10"]);
+});
+
+test("today: the cron's day is the one a phone sees from 06:00 ART; a phone at 05:00 ART still sees the day before", async (t) => {
+  const env = fakeEnv();
+  const ai = fakeClient(ok(dayReply()));
+  await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, ai.make); // wrangler "0 8 * * *"
+  clock(t, "2026-12-10T08:30:00Z");
+  assert.equal((await (await today(env, ai.make)).json()).day, "2026-12-09"); // 05:30 ART
+  assert.equal(ai.calls.length, 2);
+  t.mock.timers.setTime(Date.UTC(2026, 11, 10, 9, 0));
+  assert.equal((await (await today(env, ai.make)).json()).day, "2026-12-10"); // from the cron, no new call
+  assert.equal(ai.calls.length, 2);
+});
+
+test("today: empty slots, junk slot items and a 50-item slot are cleaned, not rejected", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  const many = Array.from({ length: 50 }, (_, i) => ({ dish: `Plato ${i}`, id: null }));
+  const reply = dayReply({}, { manana: [], mediodia: many, tarde: [null, 7, { dish: "   " }, { dish: "Chipá" }], noche: "no" });
+  delete reply.slots.noche;
+  const res = await today(env, fakeClient(ok(reply)).make);
+  assert.equal(res.status, 200);
+  const { slots } = await res.json();
+  assert.deepEqual(slots.manana, []);
+  assert.equal(slots.mediodia.length, 4);
+  assert.deepEqual(slots.tarde, slot("Chipá"));
+  assert.deepEqual(slots.noche, []);
+});
+
+test("today: an idea with a blank dish, or slots that are not an object -> 502, nothing stored", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  for (const reply of [dayReply({ dish: "   " }), { ...dayReply(), slots: null }, { ...dayReply(), slots: undefined }]) {
+    assert.equal((await today(env, fakeClient(ok(reply)).make)).status, 502);
+  }
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+});
+
+test("today/save: body too big -> 413; array, null and empty body -> 400; nothing inserted", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  await today(env, fakeClient(ok(dayReply())).make);
+  const big = new Request("http://x/api/today/save", { method: "POST", headers: { "X-Hornero-Code": CODE, "Content-Length": "6000000" }, body: "{}" });
+  assert.equal((await handle(big, env)).status, 413);
+  assert.equal((await handle(post("/api/today/save", { day: "2026-12-10", pad: "x".repeat(5_000_001) }), env)).status, 413);
+  for (const body of ["[]", "null", "", `["2026-12-10"]`]) assert.equal((await handle(post("/api/today/save", body), env)).status, 400, body);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 0);
+});
+
+test("today/save: two saves at once -> one row, both get it", async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  await today(env, fakeClient(ok(dayReply())).make);
+  const [a, b] = await Promise.all([1, 2].map(() => handle(post("/api/today/save", { day: "2026-12-10" }), env)));
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal((await a.json()).id, (await b.json()).id);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 1);
+  assert.equal((await (await today(env)).json()).idea.row_id, 1);
+});
+
+test("BUG today: a saved idea whose row was deleted and its id reused by another favorite dish is not shown as saved", { todo: "src/index.js:399 and :430 trust row_id alone" }, async (t) => {
+  clock(t, "2026-12-10T12:00:00Z");
+  const env = fakeEnv();
+  await today(env, fakeClient(ok(dayReply())).make);
+  await handle(post("/api/today/save", { day: "2026-12-10" }), env); // row 1
+  await handle(req("/api/history/1", { method: "DELETE" }), env);
+  insert(env, "Otra comida", { favorite: true }); // SQLite reuses id 1 (no AUTOINCREMENT)
+  assert.equal(env.db.prepare("SELECT id FROM history").get().id, 1);
+  assert.equal((await (await today(env)).json()).idea.row_id, null);
+  const saved = await (await handle(post("/api/today/save", { day: "2026-12-10" }), env)).json();
+  assert.equal(saved.dish, "Empanadas de atún");
+});
