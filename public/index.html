@@ -247,6 +247,12 @@ li:last-child>.row{border-bottom:0}
 .idea>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .idea svg{grid-column:2;width:18px;height:18px;fill:#D69A0B;stroke:#8A5E00;stroke-width:1.2;stroke-linejoin:round}
 .idea .go{grid-column:3}
+.ideas .rot{margin:0 0 4px;min-height:1.5em;font-size:14px}
+.skel{display:flex;align-items:center;min-height:44px;border-top:1px solid #E6DCC0}
+.skel i{display:block;width:62%;height:11px;border-radius:6px;background:#E3D6B4;animation:pulse 1.6s ease-in-out infinite}
+.skel+.skel i{width:46%;animation-delay:.25s}
+.skel+.skel+.skel i{width:70%;animation-delay:.5s}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:.95}}
 #wait:not([hidden])~#ideas{display:none} /* hidden while the waiting card is up, like the form */
 
 /* Plan: two tabs and the recipe page */
@@ -274,6 +280,7 @@ li:last-child>.row{border-bottom:0}
   .oven.heating .halo{opacity:.35}
   .oven.heating .warm{opacity:.15}
   .rot span:first-child{opacity:1}
+  .skel i{opacity:.6}
 }
 </style>
 </head>
@@ -937,6 +944,7 @@ $('note-form').addEventListener('submit', async (e) => {
 });
 
 /* Ask */
+const WAITING_IDEAS = ['Pensando qué les puede gustar…', 'Mirando qué hay de estación…', 'Revisando sus recetas…', 'Buscando algo rico para el horno…'];
 const WAITING = ['Leyendo el manual del horno…', 'Eligiendo el programa…', 'Calculando temperatura y tiempo…', 'Viendo en qué nivel va…'];
 function setAsking(on, dish) {
   $('ask').hidden = on;
@@ -1115,6 +1123,7 @@ function loadToday() {
     paintIdeas();
     paintToday();
   });
+  paintIdeas();
   paintToday();
   return todayReq;
 }
@@ -1158,7 +1167,16 @@ function paintIdeas() {
     b.id = 'today-row';
     list.push(b);
   }
+  const busy = !list.length && !!todayReq; // first load of the day: lines that pulse while the ideas are made
+  if (busy) {
+    const rot = h('p', 'rot');
+    rot.setAttribute('aria-hidden', 'true');
+    for (const w of WAITING_IDEAS) rot.append(h('span', '', w));
+    list.push(rot, h('span', 'sr', 'Armando ideas para ahora.'));
+    for (let n = 0; n < 3; n++) { const k = h('div', 'skel'); k.setAttribute('aria-hidden', 'true'); k.append(h('i')); list.push(k); }
+  }
   $('ideas').replaceChildren($('ideas-h'), ...list);
+  $('ideas').setAttribute('aria-busy', busy);
   $('ideas').hidden = !list.length;
 }
 
