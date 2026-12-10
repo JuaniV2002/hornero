@@ -264,6 +264,11 @@ li:last-child>.row{border-bottom:0}
 .skel+.skel+.skel i{width:70%;animation-delay:.5s}
 @keyframes pulse{0%,100%{opacity:.35}50%{opacity:.95}}
 #wait:not([hidden])~#ideas{display:none} /* hidden while the waiting card is up, like the form */
+/* Cocinar: dishes from what they have, under the field (a list typed in it) */
+.fridge{margin:-8px 0 14px}
+.fridge .idea>span:first-child{padding:8px 0;white-space:normal}
+.fridge .idea small{display:block;font-weight:400;font-size:14.5px;color:var(--ink-2)}
+#v-home:has(#fridge:not([hidden])) #ideas{display:none} /* one list of ideas at a time */
 
 /* Plan: two tabs and the recipe page */
 #v-plan .seg{margin:12px 0 14px}
@@ -411,10 +416,11 @@ li:last-child>.row{border-bottom:0}
   <section id="v-home" hidden>
     <form class="pad ruled ask" id="ask" novalidate>
       <h1 tabindex="-1"><label for="dish">¿Qué cocinamos hoy?</label></h1>
-      <input class="field" id="dish" name="dish" type="text" placeholder="Ej.: pollo con papas" autocomplete="off" enterkeyhint="go" maxlength="120" required>
+      <input class="field" id="dish" name="dish" type="text" placeholder="Un plato, o lo que tenés" autocomplete="off" enterkeyhint="go" maxlength="120" required>
       <p class="using" id="using" hidden>
         <button class="chip" type="button" id="using-btn"><span>En tus recetas: <b></b></span><span class="go" aria-hidden="true">›</span></button>
       </p>
+      <div class="fridge" id="fridge" role="group" aria-label="Ideas con lo que tenés" hidden></div>
       <label class="lbl" for="qty">Cantidad (opcional)</label>
       <input class="field" id="qty" name="quantity" type="text" placeholder="Ej.: para 4, o 1 kg" autocomplete="off" enterkeyhint="go" maxlength="60">
       <button class="btn btn-main btn-wide" id="ask-btn">Ver cómo hornearlo</button>
@@ -715,6 +721,8 @@ li:last-child>.row{border-bottom:0}
                                           recipe is null or {servings, ingredients[], steps[]}: from the assistant (recipe_src 'sonnet')
                                           ingredients are {qty, unit, item} and steps {text, oven: plan step index | null};
                                           their own (recipe_src 'mine') are plain strings, and the dish is their title.
+   POST /api/ideas {items}             -> {ideas: [{dish, why, missing}]}: 1 to 3 dishes for the oven from what they have; not saved.
+                                          422 {error} when nothing fits the oven (the error says why).
    POST /api/history/:id {favorite?, note?} -> any 2xx; only {adjusting} is read: true when a note the plan does not reflect yet
      started adjusting that row's plan in the background (about 30 s); GET /api/history then has the new plan.
    POST /api/history/:id {dish, servings, ingredients[], steps[]} -> edits their own recipe; answers the row.
@@ -782,7 +790,7 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
   let res;
   // the server gives up on the assistant before this; past it the phone would just spin
   const ctl = new AbortController();
-  const slow = (method === 'POST' && /^\/api\/(suggest|recipe\/read|history(\/\d+\/recipe)?)$/.test(path)) || path === '/api/today'; // the calls that wait on the assistant
+  const slow = (method === 'POST' && /^\/api\/(suggest|ideas|recipe\/read|history(\/\d+\/recipe)?)$/.test(path)) || path === '/api/today'; // the calls that wait on the assistant
   // A row's recipe searches the web first: up to 70 s, then 50 s more if it has to ask again without search.
   const timer = slow ? setTimeout(() => ctl.abort(), /^\/api\/history\/\d+\/recipe$/.test(path) ? 130000 : 60000) : 0;
   try {
@@ -1193,7 +1201,8 @@ async function adjusted(id) {
 /* Ask */
 const WAITING_IDEAS = ['Pensando qué les puede gustar…', 'Mirando qué hay de estación…', 'Revisando sus recetas…', 'Buscando algo rico para el horno…'];
 const WAITING = ['Leyendo el manual del horno…', 'Eligiendo el programa…', 'Calculando temperatura y tiempo…', 'Viendo en qué nivel va…'];
-function setAsking(on, dish) {
+const WAITING_FRIDGE = ['Mirando qué tienen…', 'Pensando qué sale en el horno…', 'Eligiendo las mejores ideas…'];
+function setAsking(on, dish, texts = WAITING) {
   $('ask').hidden = on;
   const wait = $('wait');
   wait.hidden = !on;
@@ -1204,11 +1213,17 @@ function setAsking(on, dish) {
   o.querySelector('.fan').classList.add('on');
   const rot = h('p', 'rot');
   rot.setAttribute('aria-hidden', 'true');
-  for (const t of WAITING) rot.append(h('span', '', t));
-  wait.append(o, h('h2', '', dish), h('span', 'sr', 'Pensando cómo hornearlo. Tarda unos segundos.'), rot);
+  for (const t of texts) rot.append(h('span', '', t));
+  wait.append(o, h('h2', '', dish), h('span', 'sr', texts === WAITING ? 'Pensando cómo hornearlo. Tarda unos segundos.' : 'Pensando qué cocinar con eso. Tarda unos segundos.'), rot);
 }
 
+let asking = 0; // the latest ask or list owns the home screen; an older reply that lands late paints nothing
+// The field set by the app (again, examples, ideas): a dish, never read as a list, even with a comma.
+let setByApp = '';
+function setDish(dish, quantity) { $('dish').value = setByApp = dish; $('qty').value = quantity; paintFridge(null); }
+
 async function ask(dish, quantity, fresh, rowId) {
+  const n = ++asking;
   $('ask-err').hidden = true;
   setAsking(true, dish);
   try {
@@ -1223,16 +1238,19 @@ async function ask(dish, quantity, fresh, rowId) {
     if (old && cached) rows[rows.indexOf(old)] = row;
     else if (!cached && rows && id != null) rows = [row, ...rows.filter((r) => r !== old)];
     keep();
-    $('ask').reset();
-    paintUsing();
-    if (!$('v-home').hidden) openPlan(row, 'home', !!cached); // they may have gone to the Cuaderno meanwhile
-    else if (!$('v-book').hidden) renderBook();
-    else if (!$('v-plan').hidden && current && current.id === id) openPlan(row, from, !!cached, $('pt-recipe').checked); // this dish's old plan is open
+    if (n === asking) {
+      $('ask').reset();
+      paintUsing();
+      paintFridge(null);
+      if (!$('v-home').hidden) openPlan(row, 'home', !!cached); // they may have gone to the Cuaderno meanwhile
+      else if (!$('v-book').hidden) renderBook();
+      else if (!$('v-plan').hidden && current && current.id === id) openPlan(row, from, !!cached, $('pt-recipe').checked); // this dish's old plan is open
+    }
     if (id != null) getRecipe(row); // in the background, for when they open "Receta"
   } catch (err) {
-    if (!(err instanceof AuthError)) { $('ask-err').textContent = err.message; $('ask-err').hidden = false; }
+    if (n === asking && !(err instanceof AuthError)) { $('ask-err').textContent = err.message; $('ask-err').hidden = false; }
   } finally {
-    setAsking(false);
+    if (n === asking) setAsking(false);
   }
 }
 
@@ -1240,19 +1258,56 @@ $('ask').addEventListener('submit', (e) => {
   e.preventDefault();
   const dish = $('dish').value.trim();
   if (!dish) { $('dish').focus(); return; }
-  ask(dish, $('qty').value.trim());
+  const saved = dish === setByApp || (rows || []).some((r) => key(r.dish) === key(dish)); // a retry or a saved name stays a dish
+  if (!saved && isList(dish)) fridge(dish);
+  else ask(dish, $('qty').value.trim());
 });
+
+/* Lo que tengo en la heladera: the same field, read as a list, asks for a few dishes; tapping one asks its plan. */
+// A list: 2+ items split by commas, or it starts with "tengo"/"hay". " y " alone is a dish ("Tarta de jamón y queso"),
+// and so are a decimal comma ("pollo de 1,5 kg") and a part that is only a quantity ("pollo, 1 kg", "pizza, para 4");
+// "2 tomates" is an item.
+const QTY = /^\s*(\d+(\.\d+)?\s*(kg|kilos?|g|gr|gramos?|l|litros?|ml|cc|porcion(es)?|porción|unidad(es)?|u)?\.?|para\b.*)\s*$/i;
+const isList = (s) => /^(tengo|hay)\b/i.test(s.trim()) || s.replace(/(\d),(\d)/g, '$1.$2').split(',').filter((p) => p.trim() && !QTY.test(p)).length >= 2;
+function paintFridge(ideas) {
+  const box = $('fridge');
+  box.replaceChildren(...(ideas || []).map((i) => {
+    // straight to ask, not through the form: a dish name must never be read as a list again
+    // the options stay until a plan comes, so a failed one leaves the others to pick from
+    const b = ideaBtn(i.dish, false, () => { $('dish').value = setByApp = i.dish; ask(i.dish, $('qty').value.trim()); });
+    const more = [i.why, i.missing && 'Falta: ' + i.missing].filter(Boolean).join(' ');
+    if (more) b.firstChild.append(h('small', '', more));
+    return b;
+  }));
+  box.hidden = !box.childElementCount;
+}
+async function fridge(items) {
+  const n = ++asking;
+  $('ask-err').hidden = true;
+  paintFridge(null);
+  setAsking(true, items, WAITING_FRIDGE);
+  try {
+    const data = await api('/api/ideas', { items });
+    const ideas = data && Array.isArray(data.ideas) ? data.ideas.filter((i) => i && typeof i.dish === 'string' && i.dish) : [];
+    if (!ideas.length) throw new Error('La respuesta llegó incompleta. Probá de nuevo.');
+    if (n === asking) paintFridge(ideas.map((i) => ({ dish: i.dish, why: String(i.why ?? ''), missing: String(i.missing ?? '') })));
+  } catch (err) {
+    if (n === asking && !(err instanceof AuthError)) { $('ask-err').textContent = err.message; $('ask-err').hidden = false; }
+  } finally {
+    if (n === asking) setAsking(false);
+  }
+  if (n === asking && !$('fridge').hidden) $('fridge').querySelector('button').focus();
+}
 
 $('again').addEventListener('click', () => {
   const { dish, quantity, id } = current;
-  $('dish').value = dish; // if it fails, the form comes back filled in
-  $('qty').value = quantity;
+  setDish(dish, quantity); // if it fails, the form comes back filled in
   show('home');
   ask(dish, quantity, true, id);
 });
 
 for (const b of document.querySelectorAll('[data-ex]')) {
-  b.addEventListener('click', () => { $('dish').value = b.dataset.ex; $('qty').value = b.dataset.qty || ''; $('ask').requestSubmit(); });
+  b.addEventListener('click', () => { setDish(b.dataset.ex, b.dataset.qty || ''); ask(b.dataset.ex, b.dataset.qty || ''); });
 }
 
 /* Notebook */
@@ -1407,7 +1462,7 @@ function paintIdeas() {
       const r = savedRow(i.id);
       if (r) list.push(ideaBtn(title(r), true, () => openPlan(r, 'home', true))); // deleted or taken out of Recetas: left out
     } else {
-      list.push(ideaBtn(i.dish, false, () => { $('dish').value = i.dish; $('qty').value = ''; $('ask').requestSubmit(); })); // same path as typing it
+      list.push(ideaBtn(i.dish, false, () => { setDish(i.dish, ''); ask(i.dish, ''); })); // as if typed, never read as a list
     }
   }
   const idea = ideaRow(t);
@@ -1533,7 +1588,7 @@ function paintUsing() {
   $('using').hidden = !usingRow;
   if (usingRow) $('using').querySelector('b').textContent = title(usingRow);
 }
-$('dish').addEventListener('input', paintUsing);
+$('dish').addEventListener('input', () => { paintUsing(); paintFridge(null); });
 $('using-btn').addEventListener('click', () => { if (usingRow) openPlan(usingRow, 'home', true); });
 
 /* Their own recipe: read it from text or a photo, review it, save it. */
@@ -2295,6 +2350,13 @@ async function demoApi(path, body, method) {
     if (row.recipe_src !== 'mine') Object.assign(row, { recipe: null, recipe_src: null }); // the assistant's recipe went with the old plan
     demo.rows = [row, ...demo.rows.filter((r) => r !== row)];
     return answer(row);
+  }
+  if (path === '/api/ideas') {
+    await wait(1800);
+    return { ideas: [
+      { dish: 'Tarta de acelga y queso', why: 'Rehogás la acelga, la mezclás con huevo y queso y va en la masa.', missing: '' },
+      { dish: 'Budín de acelga', why: 'Acelga, huevos y queso batidos, en molde.', missing: 'molde de budín' },
+      { dish: 'Huevos al horno con acelga', why: 'Acelga salteada de base y los huevos arriba, con queso.', missing: '' } ] };
   }
   if (path === '/api/recipe/read') {
     await wait(2000);
