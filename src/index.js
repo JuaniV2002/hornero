@@ -418,7 +418,8 @@ async function readRecipe(request, env, makeClient) {
   } else return fail(400, "Pedido inválido.");
 
   const unreadable = "No pude leer la receta. Probá con una foto más nítida o pegá el texto.";
-  const out = await askModel(env, makeClient, { system: READ_PROMPT, content, schema: READ_SCHEMA, err: unreadable });
+  // A US recipe comes back translated and converted, which takes more output than a copy.
+  const out = await askModel(env, makeClient, { system: READ_PROMPT, content, schema: READ_SCHEMA, err: unreadable, max_tokens: 8000 });
   if (out instanceof Response) return out;
   if (out?.status === "not_recipe") return fail(422, "Eso no parece una receta. Probá con otra foto o pegá el texto.");
   const isLines = (v) => Array.isArray(v) && v.every((l) => typeof l === "string");
