@@ -785,3 +785,20 @@ test("routes: started_at, when sent, must be a positive integer", async () => {
     assert.equal((await handle(req("/api/cook/act", { method: "POST", body: { action: "go", step: 0, started_at } }), env)).status, 400, String(started_at));
   }
 });
+
+test("start: a note that adjusts the row's plan mid-cook leaves the running cook as it started", async () => {
+  const env = fakeEnv();
+  const id = env.db.prepare("INSERT INTO history (dish, plan, dish_key) VALUES (?, ?, ?) RETURNING id").get("pollo", JSON.stringify(twoSteps()), "pollo").id;
+  const started = (await (await handle(req("/api/cook", { method: "POST", body: { id } }), env)).json()).cook;
+  const adjusted = twoSteps();
+  adjusted.steps[0].minutes = 40;
+  adjusted.steps[0].note = "Por tu nota: 10 min menos.";
+  const make = () => ({ beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(adjusted) }] }) } } });
+  const kept = [];
+  assert.equal((await handle(req(`/api/history/${id}`, { method: "POST", body: { note: "Se pasó, 10 min menos" } }), env, make, { waitUntil: (p) => kept.push(p) })).status, 200);
+  await Promise.all(kept);
+  assert.equal(JSON.parse(env.db.prepare("SELECT plan FROM history WHERE id = ?").get(id).plan).steps[0].minutes, 40); // the row's plan did change
+  const now = (await (await handle(req("/api/cook"), env)).json()).cook;
+  assert.deepEqual(now.plan, started.plan); // the cook keeps its own copy (src/cook.js never reads history)
+  assert.equal(now.plan.steps[0].minutes, 50);
+});

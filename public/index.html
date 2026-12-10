@@ -715,7 +715,8 @@ li:last-child>.row{border-bottom:0}
                                           recipe is null or {servings, ingredients[], steps[]}: from the assistant (recipe_src 'sonnet')
                                           ingredients are {qty, unit, item} and steps {text, oven: plan step index | null};
                                           their own (recipe_src 'mine') are plain strings, and the dish is their title.
-   POST /api/history/:id {favorite?, note?} -> any 2xx; the body is ignored.
+   POST /api/history/:id {favorite?, note?} -> any 2xx; only {adjusting} is read: true when a note the plan does not reflect yet
+     started adjusting that row's plan in the background (about 30 s); GET /api/history then has the new plan.
    POST /api/history/:id {dish, servings, ingredients[], steps[]} -> edits their own recipe; answers the row.
    POST /api/history {dish, servings, ingredients[], steps[]} -> saves their own recipe, with an oven plan; answers the row.
    POST /api/history/:id/recipe        -> {recipe, recipe_src}: the assistant's recipe for that row's plan, made once and kept.
@@ -1164,10 +1165,11 @@ $('note-form').addEventListener('submit', async (e) => {
   const { id } = current, note = $('note-input').value.trim();
   $('note-save').disabled = true;
   try {
-    await update(id, { note });
+    const adjusting = (await update(id, { note }))?.adjusting === true; // the server started adjusting this row's plan to the note
     patchRow(id, { note });
     if (current && current.id === id) paintNote(false);
-    toast(note ? 'Nota guardada' : 'Nota borrada');
+    toast(!note ? 'Nota borrada' : adjusting ? 'Nota guardada. Ajusto el plan para la próxima.' : 'Nota guardada');
+    if (adjusting) setTimeout(() => adjusted(id), DEMO ? 3500 : 30_000); // the server gives it about 30 s
   } catch (e) {
     // the editor stays open so what they wrote is not lost
     if (!(e instanceof AuthError)) toast(e.message);
@@ -1175,6 +1177,18 @@ $('note-form').addEventListener('submit', async (e) => {
     $('note-save').disabled = false;
   }
 });
+// One refresh once the adjusted plan should be there: the Cuaderno repaints, and this row's plan if it is open and changed
+// (not while they edit the note again). Later visits get it from the normal load.
+async function adjusted(id) {
+  const was = current && current.id === id ? planOf(current) : null;
+  try { await loadHistory(); } catch { return; }
+  if (!$('v-book').hidden) renderBook();
+  else if (!$('v-plan').hidden && was && current.id === id && planOf(current) !== was && $('note-form').hidden) {
+    const y = scrollY;
+    openPlan(current, from, true, $('pt-recipe').checked);
+    scrollTo(0, y);
+  }
+}
 
 /* Ask */
 const WAITING_IDEAS = ['Pensando qué les puede gustar…', 'Mirando qué hay de estación…', 'Revisando sus recetas…', 'Buscando algo rico para el horno…'];
@@ -2220,6 +2234,7 @@ function demoCook(path, body, method) {
     const plan = structuredClone(row.plan), now = Date.now(), pre = plan.steps[0].preheat_min;
     demo.cook = { dish: row.recipe_src === 'mine' ? row.dish : plan.dish || row.dish, plan, plan_id: row.id ?? null, day: body.day || null, step: 0, rem: 0, started_at: now,
       ...(pre > 0 ? { state: 'preheat', ends_at: now + pre * 60000 } : { state: 'wait_food', ends_at: null }) };
+    if (body.id != null) row.plan_base = null; // the plan they cook is what their next note is about, like the server's startCook
   } else if (path === '/api/cook/act') {
     demoCookNow();
     const c = demo.cook, now = Date.now();
@@ -2276,7 +2291,7 @@ async function demoApi(path, body, method) {
     if (old && !body.fresh) return answer(old, { cached: true });
     await wait(2600);
     const row = old || { id: demo.next++, dish: body.dish, quantity: body.quantity, favorite: 0, note: '' };
-    Object.assign(row, { plan: demoPlan(body.dish), created_at: new Date().toISOString() });
+    Object.assign(row, { plan: demoPlan(body.dish), created_at: new Date().toISOString(), plan_base: null, note_applied: row.note }); // a fresh plan is its own base, and read the note
     if (row.recipe_src !== 'mine') Object.assign(row, { recipe: null, recipe_src: null }); // the assistant's recipe went with the old plan
     demo.rows = [row, ...demo.rows.filter((r) => r !== row)];
     return answer(row);
@@ -2327,8 +2342,20 @@ async function demoApi(path, body, method) {
     Object.assign(row, { dish: body.dish, quantity: body.servings, recipe: { servings: body.servings, ingredients: body.ingredients, steps: body.steps } });
     return structuredClone(row);
   }
+  const adjusting = !!body.note && body.note !== row.note_applied && row.plan.steps.length > 0;
+  if (adjusting) { // a note the plan does not reflect yet: a canned adjust, a bit later, like the server's
+    const note = body.note;
+    row.note_applied = note;
+    setTimeout(() => {
+      if (!demo.rows.includes(row) || row.note !== note) return; // deleted or noted again meanwhile: dropped
+      row.plan_base = row.plan_base || structuredClone(row.plan); // always from the plan the note was about
+      row.plan = structuredClone(row.plan_base);
+      row.plan.steps[0].note = 'Por tu nota: revolvé a mitad de cocción y miralo unos minutos antes de terminar.';
+      if (row.recipe_src !== 'mine') Object.assign(row, { recipe: null, recipe_src: null });
+    }, 2500);
+  }
   Object.assign(row, body);
-  return { ok: true };
+  return { ok: true, adjusting };
 }
 
 /* Memoria de la cocina: GET /api/memory -> {lines: [{text, mine}], updated_at}; POST {lines: string[], base: string[]} -> the same shape.
