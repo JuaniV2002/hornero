@@ -8,6 +8,8 @@ My wife and I got an oven with fourteen programs and a manual we never read. Now
 
 It also keeps the recipe, runs a timer that pings both our phones, and saves what we've cooked with notes for next time. The UI is in Spanish.
 
+It looks like an iOS 6 app, skeuomorphic on purpose. The header and tab bar are stitched leather. What we write goes on a yellow ruled notepad, with our notes in handwriting. What the oven needs to know comes on white index cards.
+
 ## How it works
 
 An iPhone web app on Cloudflare Workers. Claude writes the plan from the oven's manual (`src/oven.js`), and a validator rejects any setting the oven doesn't have. The cooking history lives in D1. A Durable Object runs the shared timer and sends Web Push.
