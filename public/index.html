@@ -237,7 +237,7 @@ li:last-child>.row{border-bottom:0}
 .page h2{font:700 20px/32px var(--f-display)}
 .page ul+h2,.page ol+h2,.page ul+.src,.page ol+.src{margin-top:32px}
 .page .src{font-size:15px;color:var(--ink-2)}
-.page .src a{color:var(--blue);overflow-wrap:anywhere}
+.page .src a{padding:12px 0;color:var(--blue);overflow-wrap:anywhere}
 .page ol{margin:0;padding:0;list-style:none;counter-reset:paso}
 .page ol li{position:relative;counter-increment:paso}
 .page ol li::before{content:counter(paso);position:absolute;left:calc(-16px - var(--mx));width:var(--mx);text-align:center;font:700 18px/32px var(--f-display);color:var(--ink-2)}
@@ -367,6 +367,8 @@ li:last-child>.row{border-bottom:0}
 .mem li{position:relative;padding-left:16px}
 .mem li::before{content:"";position:absolute;left:2px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--margin)}
 .mem textarea{min-height:30px;overflow:hidden;resize:none}
+.mem textarea{background:rgba(255,255,255,.5);box-shadow:0 0 0 1px rgba(156,138,99,.45)}
+.mem textarea:focus{outline:none;background:#FFFEF7;box-shadow:0 0 0 2px var(--blue)}
 
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important}
