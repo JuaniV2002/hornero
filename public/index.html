@@ -231,8 +231,8 @@ li:last-child>.row{border-bottom:0}
 .tab[aria-current]{color:#FFF6E2;background:rgba(40,18,4,.3);box-shadow:inset 0 1px 4px rgba(30,10,0,.55),0 1px 0 rgba(255,255,255,.14)}
 .tab:focus-visible,.back:focus-visible{outline-color:#FFE9B8}
 /* Pressed: a quick sink on top of each :active look */
-.btn,.tab,.row,.chip{transition:transform .08s}
-.btn:not([disabled]):active,.tab:active,.chip:active{transform:translateY(1px) scale(.98)}
+.btn,.tab,.row,.chip,.bell{transition:transform .08s}
+.btn:not([disabled]):active,.tab:active,.chip:active,.bell:active{transform:translateY(1px) scale(.98)}
 .row:active{transform:translateY(1px)} /* full-width lines: a scale would pull their edges in */
 
 /* Cuaderno: the "Agregar receta" line. Add and edit forms */
@@ -352,9 +352,9 @@ li:last-child>.row{border-bottom:0}
 .sheet .quiet{margin-top:6px}
 @keyframes up{from{transform:translateY(28px);opacity:0}}
 /* A dish opened from the Cuaderno turns in like a page on its left spine (nothing passes the right edge); back fades */
-#v-plan.turn{transform-origin:0 0;animation:turn .28s cubic-bezier(.2,.7,.3,1)}
+#v-plan.turn{transform-origin:0 50%;animation:turn .55s cubic-bezier(.25,.8,.3,1)}
 #v-book.fade{animation:heat .2s ease-out}
-@keyframes turn{from{opacity:0;transform:perspective(1000px) rotateY(16deg)}}
+@keyframes turn{from{opacity:.15;transform:perspective(1200px) rotateY(50deg)}}
 /* Lines of an answer just written by the assistant (writeIn) */
 .write{animation:write .3s ease-out backwards}
 @keyframes write{from{opacity:0;transform:translateY(6px)}}
