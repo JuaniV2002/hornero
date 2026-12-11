@@ -351,10 +351,16 @@ li:last-child>.row{border-bottom:0}
 .sheet .btn+.btn{margin-top:10px}
 .sheet .quiet{margin-top:6px}
 @keyframes up{from{transform:translateY(28px);opacity:0}}
-/* A dish opened from the Cuaderno turns in like a page on its left spine (nothing passes the right edge); back fades */
-#v-plan.turn{transform-origin:0 50%;animation:turn .55s cubic-bezier(.25,.8,.3,1)}
+/* A dish opened from the Cuaderno: a copy of the page peels off from the bottom-right corner over it (peel()); back fades */
 #v-book.fade{animation:heat .2s ease-out}
-@keyframes turn{from{opacity:.15;transform:perspective(1200px) rotateY(50deg)}}
+.peel{position:fixed;left:0;right:0;z-index:4;overflow:hidden;pointer-events:none}
+.peel *{animation:none!important;transition:none!important}
+.peel-page,.peel-fl,.peel-fl>div{position:absolute;inset:0}
+.peel-page{background:var(--desk) var(--noise)}
+.peel-fl{filter:drop-shadow(0 0 8px rgba(var(--shade),.5))}
+.peel-fl>div{background:var(--desk);clip-path:inset(50%)}
+.peel-shade,.peel-fl>div>div{position:absolute;left:0;transform-origin:0 50%}
+.peel-shade{width:64px;background:linear-gradient(90deg,rgba(var(--shade),.5),rgba(var(--shade),0))}
 /* Lines of an answer just written by the assistant (writeIn) */
 .write{animation:write .3s ease-out backwards}
 @keyframes write{from{opacity:0;transform:translateY(6px)}}
@@ -884,7 +890,8 @@ function show(view, back) {
   if (!$('v-book').hidden && view !== 'book') bookY = scrollY;
   const lit = document.querySelector('.tab[aria-current]');
   // a class set as the view unhides plays its animation once; the next show() sets it again or takes it off
-  $('v-plan').classList.toggle('turn', view === 'plan' && !$('v-book').hidden);
+  endPeel();
+  if (view === 'plan' && !$('v-book').hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) peel();
   $('v-book').classList.toggle('fade', view === 'book' && !!back);
   for (const v of ['gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem']) $('v-' + v).hidden = v !== view;
   $('tabs').hidden = view === 'gate';
@@ -905,6 +912,65 @@ function show(view, back) {
   if (back && view === 'book') { renderBook(); scrollTo(0, bookY); return; } // repaint local changes, no refetch
   scrollTo(0, 0);
   if (view === 'book') refreshBook();
+}
+
+/* Page peel: a copy of the Cuaderno, between the bars, is cut along a fold that sweeps to the left spine; the cut-off
+   part is drawn mirrored across the fold as the back of the sheet. The fold is the perpendicular bisector of the
+   corner (w,h) and the point P it is pulled to. */
+let peeling = null;
+function endPeel() {
+  if (!peeling) return;
+  cancelAnimationFrame(peeling.raf);
+  peeling.el.remove();
+  peeling = null;
+}
+function peel() {
+  const top = document.querySelector('.bar').getBoundingClientRect().bottom, r = $('v-book').getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'peel';
+  el.inert = true;
+  el.style.cssText = `top:${top}px;height:${$('tabs').getBoundingClientRect().top - top}px`;
+  el.innerHTML = '<div class="peel-shade"></div><div class="peel-page"></div><div class="peel-fl"><div><div></div></div></div>';
+  const [shade, page, fl] = el.children, flap = fl.firstChild, lit = flap.firstChild;
+  const copy = $('v-book').cloneNode(true); // appended after <main>, so $() still finds the real ids first
+  for (const e of copy.querySelectorAll('[name]')) e.removeAttribute('name'); // a checked radio copy would uncheck the real one
+  copy.style.cssText = `position:absolute;margin:0;left:${r.left}px;top:${r.top - top}px;width:${r.width}px`;
+  page.style.backgroundPosition = `0 ${-top - scrollY}px`; // the body's noise, where it was
+  page.append(copy);
+  document.body.append(el);
+  const w = el.clientWidth, h = el.clientHeight, D = Math.ceil(Math.hypot(w, h)), t0 = performance.now();
+  shade.style.cssText = lit.style.cssText = `top:${-D}px;height:${2 * D}px`;
+  lit.style.width = D + 'px';
+  const rect = [[0, 0], [w, 0], [w, h], [0, h]];
+  // keep the part of a polygon where f <= 0 (one Sutherland-Hodgman pass)
+  const cut = (pts, f) => pts.flatMap((a, i) => {
+    const b = pts[(i + 1) % pts.length], fa = f(a), fb = f(b), out = fa <= 0 ? [a] : [];
+    if (fa * fb < 0) out.push([a[0] + (b[0] - a[0]) * fa / (fa - fb), a[1] + (b[1] - a[1]) * fa / (fa - fb)]);
+    return out;
+  });
+  const poly = (pts) => pts.length > 2 ? `polygon(${pts.map((p) => `${p[0]}px ${p[1]}px`)})` : 'inset(50%)';
+  const frame = (now) => {
+    const t = Math.min((now - t0) / 700, 1), e = (1 - Math.cos(Math.PI * t)) / 2;
+    // P ends at (-w,h): the fold, halfway between, then lies on the spine and the page is gone
+    const px = w - 2 * w * e, py = h - Math.min(w, h) * .45 * Math.sin(Math.PI * e);
+    const d = Math.hypot(w - px, h - py) / 2; // corner to fold
+    if (d > .5) {
+      const nx = (w - px) / d / 2, ny = (h - py) / d / 2, mx = (w + px) / 2, my = (h + py) / 2;
+      const f = (p) => (p[0] - mx) * nx + (p[1] - my) * ny; // distance past the fold, toward the corner
+      page.style.clipPath = poly(cut(rect, f));
+      flap.style.clipPath = poly(cut(rect, (p) => -f(p)).map((p) => [p[0] - 2 * f(p) * nx, p[1] - 2 * f(p) * ny]));
+      // both strips start on the fold: the shade runs toward the corner, the light across the back toward P
+      const a = Math.atan2(ny, nx) * 180 / Math.PI, at = `translate(${mx}px,${my}px) rotate(`;
+      shade.style.transform = at + a + 'deg)';
+      shade.style.opacity = 1 - e;
+      lit.style.transform = at + (a + 180) + 'deg)';
+      lit.style.background = `linear-gradient(90deg,rgba(var(--shade),.3),rgba(255,255,255,.55) ${d * .4}px,rgba(var(--shade),.22) ${d}px)`;
+    }
+    if (t < 1) peeling.raf = requestAnimationFrame(frame);
+    else endPeel();
+  };
+  peeling = { el, raf: 0 };
+  frame(t0);
 }
 
 function showGate(msg) {
