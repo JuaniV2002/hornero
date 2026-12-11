@@ -470,6 +470,7 @@ li:last-child>.row{border-bottom:0}
       <button class="btn btn-wide" type="button" id="recipe-retry" hidden>Reintentar</button>
       <div class="meta sub" id="recipe-meta" hidden></div>
       <article class="pad ruled page" id="recipe-page" hidden></article>
+      <button class="btn btn-wide" type="button" id="recipe-share" hidden>Compartir receta</button>
       <button class="btn btn-wide" type="button" id="recipe-edit" hidden>Editar receta</button>
     </div>
     <div id="plan-own">
@@ -1029,6 +1030,7 @@ function paintRecipe() {
   meta.replaceChildren();
   page.hidden = !r;
   $('recipe-edit').hidden = !r || current.recipe_src !== 'mine';
+  $('recipe-share').hidden = !r || !(r.ingredients.length || r.steps.length);
   if (r) {
     if (r.servings) meta.append(h('p', '', 'Rinde ' + r.servings + '.'));
     if (current.recipe_src === 'mine') meta.append(h('p', 'from', 'Tu receta'));
@@ -1103,6 +1105,51 @@ $('recipe-page').addEventListener('click', (e) => {
 });
 $('plan-tabs').addEventListener('change', () => { scrollTo(0, 0); paintRecipe(); });
 $('recipe-retry').addEventListener('click', () => getRecipe(current));
+
+// The recipe as a WhatsApp message (*bold*, _italic_, lists) for someone with another oven: temperature and time only,
+// no program, level, accessory or reminder of this one.
+function shareText(dish, r, steps) {
+  const one = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const heat = (st) => st.temp_c + ' °C, ' + st.minutes + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
+  const out = ['*' + one(dish) + '*'];
+  if (r.servings) out.push('_Rinde ' + one(r.servings) + '._');
+  if (r.ingredients.length) {
+    out.push('', '*Ingredientes*');
+    for (const g of r.ingredients) {
+      const obj = g && typeof g === 'object', amount = obj ? [g.qty, g.unit].map(one).filter(Boolean).join(' ') : '';
+      out.push('- ' + (amount ? '*' + amount + '* ' : '') + one(obj ? g.item : g));
+    }
+  }
+  const used = new Set();
+  if (r.steps.length) {
+    out.push('', '*Pasos*');
+    r.steps.forEach((st, n) => {
+      const obj = st && typeof st === 'object', i = obj ? st.oven : null;
+      let line = (n + 1) + '. ' + one(obj ? st.text : st);
+      if (Number.isInteger(i) && steps[i] && !used.has(i)) { line += ' _Horno: ' + heat(steps[i]) + '._'; used.add(i); }
+      out.push(line);
+    });
+  }
+  const rest = steps.filter((st, i) => st && !used.has(i));
+  if (rest.length) {
+    out.push('', '*En el horno*');
+    for (const st of rest) out.push('- ' + (st.purpose ? one(st.purpose) + ': ' : '') + heat(st) + '.');
+  }
+  if (steps.length) out.push('', '_Tiempos de un horno con ventilador: en uno común puede tardar unos minutos más. Fijate antes de sacarlo._');
+  const links = (Array.isArray(r.sources) ? r.sources : []).map((x) => {
+    try { const u = new URL(String(x && x.url)); return u.protocol === 'https:' ? '- ' + (one(x.title) || u.hostname) + ': ' + u.href : null; } catch { return null; }
+  }).filter(Boolean);
+  if (links.length) out.push('', '*Fuentes*', ...links);
+  return out.join('\n');
+}
+$('recipe-share').addEventListener('click', async () => {
+  const text = shareText(current.plan.dish || current.dish, current.recipe, current.plan.steps);
+  if (navigator.share) {
+    try { await navigator.share({ text }); } catch (e) { if (e.name !== 'AbortError') toast('No pude compartirla.'); }
+    return;
+  }
+  try { await navigator.clipboard.writeText(text); toast('Receta copiada.'); } catch { toast('No pude compartirla.'); }
+});
 $('recipe-edit').addEventListener('click', () => {
   const r = current.recipe;
   openRedit(current, { title: current.dish, servings: r.servings, ingredients: r.ingredients, steps: r.steps });

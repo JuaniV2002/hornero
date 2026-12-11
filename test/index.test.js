@@ -2589,3 +2589,24 @@ test("phone: a dish set by the app (example button, 'again') clears the old opti
     assert.equal(f.$("fridge").hidden, true);
   }
 });
+
+test("share: the recipe as a WhatsApp message keeps temperature and time, never program, level, accessory or note", () => {
+  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const shareText = new Function(`${page.match(/^function shareText\(.*?^}$/ms)[0]} return shareText;`)();
+  const steps = [
+    { program: "P01", purpose: "Cocción", temp_c: 180, minutes: 35, position: "C", preheat_min: 10, accessory: "bandeja lisa", note: "Rotá la bandeja." },
+    { program: "P13", purpose: "Gratinar", temp_c: 200, minutes: 6, position: "B", preheat_min: 0, accessory: "rejilla", note: "" },
+  ];
+  const r = { servings: "para 4", ingredients: [{ qty: "1", unit: "kg", item: "carne" }, { qty: "", unit: "", item: "Sal" }],
+    steps: [{ text: "Al horno.", oven: 0 }, { text: "Reposar.", oven: null }],
+    sources: [{ title: "Paulina", url: "https://www.paulinacocina.net/" }, { title: "Mala", url: "javascript:alert(1)" }] };
+  const t = shareText("Lasaña", r, steps);
+  assert.equal(t.split("\n")[0], "*Lasaña*");
+  assert.match(t, /^- \*1 kg\* carne$/m);
+  assert.match(t, /^- Sal$/m);
+  assert.match(t, /^1\. Al horno\. _Horno: 180 °C, 35 min, con el horno precalentado\._$/m);
+  assert.match(t, /^- Gratinar: 200 °C, 6 min\.$/m); // a plan step no recipe step points to
+  assert.match(t, /^- Paulina: https:\/\/www\.paulinacocina\.net\/$/m);
+  for (const bad of ["P01", "P13", "nivel", "bandeja", "rejilla", "Rotá", "javascript"]) assert.equal(t.includes(bad), false, bad);
+  assert.equal(shareText("Pan", { servings: "", ingredients: [], steps: [{ text: "Amasar.", oven: null }], sources: [] }, []).includes("ventilador"), false);
+});
