@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Hornero</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="color-scheme" content="only light">
 <meta name="theme-color" content="#7A4526">
 <meta name="description" content="Qué programa del horno usar para cada plato.">
@@ -30,7 +30,7 @@
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html{background:#673819;-webkit-text-size-adjust:100%}
+html{background:#673819;-webkit-text-size-adjust:100%;touch-action:manipulation}
 body{margin:0;min-height:100dvh;background:var(--desk) var(--noise);color:var(--ink);
   font:400 17px/1.45 var(--f-ui);overflow-wrap:anywhere;-webkit-tap-highlight-color:transparent}
 h1,h2,h3,p,dl,dd,ul{margin:0;padding:0}
@@ -770,6 +770,8 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 let launch = new URLSearchParams(location.search).get('v'); // ?v=today from the push, read once after the gate
 if (launch) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
 const $ = (id) => document.getElementById(id);
+// No pinch zoom (they asked): iOS ignores user-scalable=no, but not a cancelled gesture.
+document.addEventListener('gesturestart', (e) => e.preventDefault());
 const key = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC'); // same as the server's cache key
 const h = (tag, cls, text) => {
   const n = document.createElement(tag);
