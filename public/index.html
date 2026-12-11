@@ -51,6 +51,12 @@ h1:focus{outline:0}
 .bar-in::after{content:"";position:absolute;left:0;right:0;bottom:4px;border-top:1.5px dashed rgba(244,220,178,.62);filter:drop-shadow(0 1px 0 rgba(40,15,0,.5))}
 .brand{grid-column:2;display:flex;align-items:center;gap:8px;font:700 23px/1 var(--f-display);color:#FFF1D6;text-shadow:0 -1px 0 rgba(40,15,0,.6)}
 .brand img{width:30px;height:30px}
+/* Steam from the oven's chimney while something cooks (paintLive sets .steam) */
+.brand{position:relative}
+.steam::before,.steam::after{content:"";position:absolute;left:17px;top:-4px;width:8px;height:12px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(rgba(255,241,214,.9),rgba(255,241,214,0) 70%);opacity:0;animation:steam 2.6s ease-out infinite}
+.steam::after{left:19px;animation-delay:1.3s}
+@keyframes steam{from{transform:scale(.6)}25%{opacity:.85}to{opacity:0;transform:translate(3px,-17px) scale(1.7)}}
 .back{justify-self:start;min-height:44px;padding:0 13px 0 9px;border-radius:8px;border:1px solid #3F200D;
   background:linear-gradient(#8B5330,#5E3317);color:#FFF1D6;font:700 15px var(--f-ui);text-shadow:0 -1px 0 rgba(40,15,0,.6);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 0 rgba(255,255,255,.14)}
@@ -224,6 +230,10 @@ li:last-child>.row{border-bottom:0}
 .tab svg{width:26px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .tab[aria-current]{color:#FFF6E2;background:rgba(40,18,4,.3);box-shadow:inset 0 1px 4px rgba(30,10,0,.55),0 1px 0 rgba(255,255,255,.14)}
 .tab:focus-visible,.back:focus-visible{outline-color:#FFE9B8}
+/* Pressed: a quick sink on top of each :active look */
+.btn,.tab,.row,.chip{transition:transform .08s}
+.btn:not([disabled]):active,.tab:active,.chip:active{transform:translateY(1px) scale(.98)}
+.row:active{transform:translateY(1px)} /* full-width lines: a scale would pull their edges in */
 
 /* Cuaderno: the "Agregar receta" line. Add and edit forms */
 .row.add{min-height:52px;color:var(--ink-2)}
@@ -292,6 +302,8 @@ li:last-child>.row{border-bottom:0}
 .bell{position:relative;grid-column:3;grid-row:1;justify-self:end;display:grid;place-items:center;width:44px;height:44px;padding:0;border-radius:8px;border:1px solid #3F200D;
   background:linear-gradient(#8B5330,#5E3317);color:#FFF1D6;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 0 rgba(255,255,255,.14)}
 .bell:active{background:linear-gradient(#5E3317,#7A4526)}
+.bell.swing svg{transform-origin:50% 20%;animation:swing 1s ease-in-out}
+@keyframes swing{20%{transform:rotate(16deg)}40%{transform:rotate(-12deg)}60%{transform:rotate(7deg)}80%{transform:rotate(-3deg)}}
 .bell svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .bell.off::after{content:"";position:absolute;top:6px;right:6px;width:9px;height:9px;border-radius:50%;background:#FF8A2A;border:1px solid #5E3317}
 .live{display:flex;align-items:center;gap:9px;width:100%;max-width:520px;min-height:44px;margin:2px auto 7px;padding:0 10px 0 12px;border:1px solid #2A190E;border-radius:8px;
@@ -339,6 +351,13 @@ li:last-child>.row{border-bottom:0}
 .sheet .btn+.btn{margin-top:10px}
 .sheet .quiet{margin-top:6px}
 @keyframes up{from{transform:translateY(28px);opacity:0}}
+/* A dish opened from the Cuaderno turns in like a page on its left spine (nothing passes the right edge); back fades */
+#v-plan.turn{transform-origin:0 0;animation:turn .28s cubic-bezier(.2,.7,.3,1)}
+#v-book.fade{animation:heat .2s ease-out}
+@keyframes turn{from{opacity:0;transform:perspective(1000px) rotateY(16deg)}}
+/* Lines of an answer just written by the assistant (writeIn) */
+.write{animation:write .3s ease-out backwards}
+@keyframes write{from{opacity:0;transform:translateY(6px)}}
 .steps{display:grid;gap:14px;margin-top:14px}
 .steps li{display:flex;gap:12px;align-items:flex-start}
 .steps li>span:last-child{padding-top:2px}
@@ -378,6 +397,7 @@ li:last-child>.row{border-bottom:0}
   .oven.heating .warm{opacity:.15}
   .rot span:first-child{opacity:1}
   .skel i{opacity:.6}
+  .steam::before,.steam::after{display:none} /* * does not match pseudo-elements */
 }
 </style>
 </head>
@@ -855,12 +875,17 @@ async function loadHistory() {
   keep();
 }
 
+document.addEventListener('touchstart', () => {}, { passive: true }); // iOS Safari applies :active only with a touch listener
+
 /* Views */
 let bookY = 0; // notebook scroll, restored when coming back from a plan or an added recipe
 let editRow = null; // the row whose recipe v-redit is editing; null while adding a new one
 function show(view, back) {
   if (!$('v-book').hidden && view !== 'book') bookY = scrollY;
   const lit = document.querySelector('.tab[aria-current]');
+  // a class set as the view unhides plays its animation once; the next show() sets it again or takes it off
+  $('v-plan').classList.toggle('turn', view === 'plan' && !$('v-book').hidden);
+  $('v-book').classList.toggle('fade', view === 'book' && !!back);
   for (const v of ['gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem']) $('v-' + v).hidden = v !== view;
   $('tabs').hidden = view === 'gate';
   $('bell').hidden = view === 'gate';
@@ -895,6 +920,21 @@ function toast(msg) {
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+
+// The bell rings once. Off and on with a reflow between, so a second ring starts over.
+function swing() {
+  const b = $('bell');
+  b.classList.remove('swing');
+  void b.offsetWidth;
+  b.classList.add('swing');
+}
+// Lines the assistant just wrote come in one after another, ~60 ms apart and all in by ~1.2 s. The class goes
+// afterwards: left on, the lines would play again whenever their tab or view is unhidden.
+function writeIn(box) {
+  const lines = [...box.querySelectorAll('h2, li, .step')], gap = Math.min(60, 900 / lines.length);
+  lines.forEach((l, i) => { l.style.animationDelay = Math.round(i * gap) + 'ms'; l.classList.add('write'); });
+  setTimeout(() => { for (const l of lines) { l.classList.remove('write'); l.style.animationDelay = ''; } }, 1300);
 }
 
 /* Oven window: every class and offset comes from the lookups above, never from API text. */
@@ -954,6 +994,7 @@ function summary(steps) {
 
 function openPlan(row, origin, cached, onRecipe) {
   current = row;
+  freshRecipe = null;
   from = origin;
   const plan = row.plan, steps = plan.steps;
   $('plan-dish').textContent = title(row);
@@ -998,6 +1039,7 @@ function paintFav() {
 
 /* Receta tab. The recipe is asked for in the background once the plan is on screen, and kept on the row. */
 const recipeReq = new Map(); // row id -> {plan, err} of the last request; an answer for a plan since replaced is dropped
+let freshRecipe = null; // the recipe that just came in, written line by line the first time its tab shows it (openPlan forgets it)
 const planOf = (r) => JSON.stringify(r.plan);
 function getRecipe(row) {
   const id = row.id, plan = planOf(row), prev = recipeReq.get(id);
@@ -1013,6 +1055,7 @@ function getRecipe(row) {
       if (x && x.id === id && planOf(x) === plan) Object.assign(x, { recipe: r.recipe, recipe_src: data.recipe_src || 'sonnet' });
     }
     keep();
+    freshRecipe = r.recipe;
     paintRecipe();
   }).catch((e) => {
     if (recipeReq.get(id) !== req) return;
@@ -1041,8 +1084,10 @@ function paintRecipe() {
   if (r) {
     if (r.servings) meta.append(h('p', '', 'Rinde ' + r.servings + '.'));
     if (current.recipe_src === 'mine') meta.append(h('p', 'from', 'Tu receta'));
-    if (r.ingredients.length || r.steps.length) recipePage(page, r, current.plan.steps);
-    else page.replaceChildren(h('p', '', 'Para esto no hace falta receta.'));
+    if (r.ingredients.length || r.steps.length) {
+      recipePage(page, r, current.plan.steps);
+      if (r === freshRecipe && $('pt-recipe').checked) { freshRecipe = null; writeIn(page); }
+    } else page.replaceChildren(h('p', '', 'Para esto no hace falta receta.'));
   }
   meta.hidden = !meta.childElementCount;
 }
@@ -1299,6 +1344,7 @@ async function ask(dish, quantity, fresh, rowId) {
       if (!$('v-home').hidden) openPlan(row, 'home', !!cached); // they may have gone to the Cuaderno meanwhile
       else if (!$('v-book').hidden) renderBook();
       else if (!$('v-plan').hidden && current && current.id === id) openPlan(row, from, !!cached, $('pt-recipe').checked); // this dish's old plan is open
+      if (!cached && current === row) writeIn($('plan-steps')); // a plan just written, not one from the notebook
     }
     if (id != null) getRecipe(row); // in the background, for when they open "Receta"
   } catch (err) {
@@ -1968,6 +2014,7 @@ function paintCook() {
 // Header strip on every view but the timer (and the gate).
 function paintLive() {
   const live = $('live'), c = cook;
+  document.querySelector('.brand').classList.toggle('steam', !!c && c.state !== 'done' && $('v-gate').hidden); // done waits to be closed, not cooking
   live.hidden = !c || !$('v-cook').hidden || !$('v-gate').hidden;
   if (live.hidden) return;
   const s = c.plan.steps[c.step], st = c.state;
@@ -2150,6 +2197,7 @@ $('avisos').addEventListener('click', (e) => { // a tap on the backdrop closes i
 });
 for (const b of document.querySelectorAll('#avisos [data-close]')) b.addEventListener('click', () => $('avisos').close());
 $('bell').addEventListener('click', () => openAvisos(false));
+$('bell').addEventListener('animationend', (e) => e.currentTarget.classList.remove('swing')); // or it rings again when the bell unhides
 
 $('av-on').addEventListener('click', async () => {
   const b = $('av-on');
@@ -2172,6 +2220,7 @@ $('av-on').addEventListener('click', async () => {
     const s = await api('/api/push/sub', subBody());
     pushOn = true;
     paintBell();
+    swing();
     toast('Avisos activados');
     avShow('set', s);
   } catch (e) {
@@ -2220,6 +2269,7 @@ $('av-test').addEventListener('click', async (e) => {
   b.disabled = true;
   try {
     await api('/api/push/test', { endpoint: subBody().endpoint });
+    swing();
     toast('Aviso enviado. Tiene que llegar en unos segundos.');
   } catch (err) {
     if (!(err instanceof AuthError)) toast(err.message);
