@@ -701,16 +701,18 @@ test("push: a message too large for one record is refused, not truncated", async
   assert.ok(await encrypt("x".repeat(4079), p.keys.p256dh, p.keys.auth));
 });
 
-test("routes: at most 10 phones; a known phone can always subscribe again", async (t) => {
+test("routes: at most 10 phones; a new one replaces the one not seen the longest, a known one just refreshes", async (t) => {
   const env = fakeEnv({ vapid: await vapidKey() });
-  for (let i = 0; i < 10; i++) env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES (?, 'x', 'y', 0)").run(`https://web.push.apple.com/${i}`);
-  const fresh = await phone("https://web.push.apple.com/new"), known = await phone("https://web.push.apple.com/3");
+  for (let i = 0; i < 10; i++) env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES (?, 'x', 'y', ?)").run(`https://web.push.apple.com/${i}`, 100 + i);
+  const fresh = await phone("https://web.push.apple.com/new"), known = await phone("https://web.push.apple.com/0");
   const post = (p) => handle(req("/api/push/sub", { method: "POST", body: { endpoint: p.endpoint, keys: p.keys } }), env);
-  const res = await post(fresh);
-  assert.equal(res.status, 409);
-  assert.equal((await res.json()).error, "Ya hay demasiados teléfonos con avisos.");
-  assert.equal((await post(known)).status, 200);
+  const ends = () => env.db.prepare("SELECT endpoint FROM push_subs ORDER BY endpoint").all().map((r) => r.endpoint.split("/").pop());
+  assert.equal((await post(known)).status, 200); // 0 is seen again: now the newest, nothing removed
   assert.equal(env.db.prepare("SELECT p256dh FROM push_subs WHERE endpoint = ?").get(known.endpoint).p256dh, known.keys.p256dh);
+  assert.deepEqual(ends(), ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+  assert.equal((await post(fresh)).status, 200); // takes 1's place, the one not seen the longest
+  assert.deepEqual(ends(), ["0", "2", "3", "4", "5", "6", "7", "8", "9", "new"]);
+  assert.equal((await post(fresh)).status, 200); // again: nothing else goes
   assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 10);
 });
 

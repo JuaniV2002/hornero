@@ -934,14 +934,17 @@ async function savePush(request, env) {
   if (body instanceof Response) return body;
   const { p256dh, auth } = body.keys ?? {};
   if (!b64Bytes(p256dh, 65) || unb64u(p256dh.replace(/=+$/, ""))[0] !== 4 || !b64Bytes(auth, 16)) return fail(400, "Pedido inválido.");
-  // A phone subscribing again keeps its daily switch. A new phone past PUSH_SUBS_MAX is refused (two people's phones fit
-  // many times over; a phone the push service forgot is removed on the next push).
+  // A phone subscribing again keeps its daily switch. A new phone past PUSH_SUBS_MAX takes the place of the one not seen the
+  // longest: an uninstalled app's subscription is still accepted by Apple for a while, so reinstalls pile up. created_at is
+  // refreshed on every save (each phone saves once a load), so it reads as "last seen".
+  await env.DB.prepare(
+    "DELETE FROM push_subs WHERE NOT EXISTS (SELECT 1 FROM push_subs WHERE endpoint = ?) " +
+      "AND endpoint NOT IN (SELECT endpoint FROM push_subs ORDER BY created_at DESC LIMIT ?)"
+  ).bind(body.endpoint, PUSH_SUBS_MAX - 1).run();
   const row = await env.DB.prepare(
-    "INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) SELECT ?, ?, ?, 1, ? " +
-      "WHERE (SELECT COUNT(*) FROM push_subs) < ? OR EXISTS (SELECT 1 FROM push_subs WHERE endpoint = ?) " +
-      "ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth RETURNING daily"
-  ).bind(body.endpoint, p256dh, auth, Date.now(), PUSH_SUBS_MAX, body.endpoint).first();
-  if (!row) return fail(409, "Ya hay demasiados teléfonos con avisos.");
+    "INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, 1, ?) " +
+      "ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at RETURNING daily"
+  ).bind(body.endpoint, p256dh, auth, Date.now()).first();
   return json({ daily: row.daily === 1, hour: await readHour(env) });
 }
 
