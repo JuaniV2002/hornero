@@ -153,6 +153,8 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .note .sub{line-height:30px}
 .note textarea{display:block;width:100%;min-height:90px;padding:0;border:0;border-radius:3px;background:none;resize:vertical}
 .note .acts{display:flex;gap:10px;margin-top:14px}
+.picks{display:flex;flex-wrap:wrap;gap:16px 8px;margin-top:12px}
+.picks .chip{padding:0 11px}
 .note .acts .btn{flex:1;padding:0 10px}
 .cold{text-align:center;margin-bottom:16px}
 .cold .oven{margin:4px auto 12px}
@@ -521,6 +523,7 @@ li:last-child>.row{border-bottom:0}
         <form id="note-form" hidden>
           <label class="sr" for="note-input">Nota</label>
           <textarea class="hand" id="note-input" rows="3" maxlength="500" placeholder="Ej.: salió seco, la próxima 10° menos"></textarea>
+          <div class="picks" id="note-picks"><button class="chip" type="button">Perfecto</button><button class="chip" type="button">Quedó seco</button><button class="chip" type="button">Le faltó cocción</button><button class="chip" type="button">Se quemó arriba</button><button class="chip" type="button">Se quemó abajo</button></div>
           <div class="acts">
             <button class="btn btn-main" id="note-save">Guardar nota</button>
             <button class="btn" type="button" id="note-cancel">Cancelar</button>
@@ -1310,6 +1313,15 @@ function paintNote(editing) {
   $('note-edit').textContent = note ? 'Editar nota' : 'Agregar nota';
   if (editing) { $('note-input').value = note; $('note-input').focus(); }
 }
+
+// A quick pick adds to the note, never saves it: a saved note replaces the last one.
+$('note-picks').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'), t = $('note-input');
+  if (!b) return;
+  const v = t.value.trim().replace(/\.$/, '');
+  t.value = (v ? v + '. ' + b.textContent : b.textContent).slice(0, t.maxLength);
+  t.focus();
+});
 
 const update = (id, patch) => api('/api/history/' + encodeURIComponent(id), patch);
 // Applied by id after the server says yes: a history refresh that landed mid-save swapped the objects.
@@ -2516,7 +2528,7 @@ function demoCookNow() {
     if (c.state === 'scheduled' && now >= c.ends_at) { Object.assign(c, demoFirst(c.plan, c.ends_at)); more = true; }
     else if (c.state === 'preheat' && now >= c.ends_at) { Object.assign(c, { state: 'wait_food', ends_at: null }); more = true; }
     else if (c.state === 'run' && now >= c.ends_at) {
-      Object.assign(c, c.plan.steps[c.step + 1] ? { state: 'wait_change', step: c.step + 1, rem: 0, ends_at: null } : { state: 'done', ends_at: null });
+      Object.assign(c, c.plan.steps[c.step + 1] ? { state: 'wait_change', step: c.step + 1, rem: 0, ends_at: null } : { state: 'done', done_at: c.ends_at, ends_at: null });
       more = true;
     } else if (c.state === 'run' && r && now >= c.ends_at - (s.minutes - r.at_min) * 60000) { c.rem += 1; more = true; }
   }

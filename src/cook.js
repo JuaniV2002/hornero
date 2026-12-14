@@ -7,9 +7,12 @@ import { pushAll } from "./push.js";
 
 const MIN = 60_000;
 export const NUDGE_MS = 3 * MIN; // a confirmation still pending this long gets one push
+export const ASK_MS = 45 * MIN; // "¿Cómo salió?" after it's done: by then they've eaten
 
 const low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 const stepMs = (c) => c.plan.steps[c.step].minutes * MIN;
+// A finished cooking of a saved plan still owes one "¿Cómo salió?" (done_at: missing on one finished before it existed).
+const owesAsk = (c) => c.state === "done" && c.plan_id != null && c.done_at != null && !c.asked;
 const reminderAt = (c, r) => c.ends_at - stepMs(c) + r.at_min * MIN; // the step's start moves with every pause
 
 // "HH:MM" in Argentina (fixed UTC-3), for the pushes. Nearest minute: a phone's 21:00 can land a few ms before it.
@@ -66,7 +69,7 @@ export function advance(cook, now) {
           Object.assign(c, { state: "wait_change", step: c.step + 1, rem: 0, since: c.ends_at, ends_at: null, nudged: false });
           push(`Cambiá el horno a ${next.program}`, `${next.temp_c} °C, nivel ${next.position}, ${next.minutes} min. Tocá cuando lo cambies.`);
         } else {
-          Object.assign(c, { state: "done", ends_at: null });
+          Object.assign(c, { state: "done", done_at: c.ends_at, ends_at: null }); // when it finished, even if the alarm is late
           push(`Listo: ${low(c.dish)}`, "Se cumplió el tiempo. Ya se puede sacar del horno.");
         }
         continue;
@@ -75,6 +78,11 @@ export function advance(cook, now) {
       if (!r || now < reminderAt(c, r)) break;
       c.rem += 1;
       push(r.text, `${c.dish}: quedan ${c.plan.steps[c.step].minutes - r.at_min} min de este paso.`);
+      continue;
+    }
+    if (owesAsk(c) && now >= c.done_at + ASK_MS) {
+      c.asked = true;
+      push(`¿Cómo salió ${low(c.dish)}?`, "Anotalo y la próxima sale mejor.");
       continue;
     }
     break;
@@ -90,7 +98,7 @@ export function nextAlarm(c) {
     const r = stepReminders(c.plan.steps[c.step])[c.rem];
     return r ? Math.min(reminderAt(c, r), c.ends_at) : c.ends_at;
   }
-  return null;
+  return owesAsk(c) ? c.done_at + ASK_MS : null;
 }
 
 export const ACTIONS = ["go", "pause", "resume", "cancel"];

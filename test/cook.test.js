@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle, dailyPush, scheduled } from "../src/index.js";
-import { begin, advance, apply, nextAlarm, withCooking, NUDGE_MS, hhmm } from "../src/cook.js";
+import { begin, advance, apply, nextAlarm, withCooking, NUDGE_MS, ASK_MS, hhmm } from "../src/cook.js";
 import { encrypt, vapidAuth, publicKey, b64u, unb64u, pushAll } from "../src/push.js";
 import { cleanPlan, RESPONSE_SCHEMA } from "../src/oven.js";
 
@@ -106,7 +106,7 @@ test("cook: a whole cooking, every push in order with the spec's words", () => {
   assert.equal(nextAlarm(c), go + 63 * MIN); // no preheat on step 2, no reminder
   at(go + 63 * MIN);
   assert.equal(c.state, "done");
-  assert.equal(nextAlarm(c), null);
+  assert.equal(nextAlarm(c), go + 108 * MIN); // the "¿Cómo salió?" 45 min after it finished
   assert.deepEqual(all, [
     ["Horno caliente", 'Meté la comida y tocá "Ya está en el horno".', "/?v=cook"],
     ["¿Ya está en el horno?", "El reloj está esperando.", "/?v=cook"],
@@ -184,8 +184,8 @@ test("cook object: alarms ring in order and each push goes out once, saved befor
   await o.ring(); // step 1 ends
   await o.act("go", 1); // at once, no nudge
   await o.ring(); // done
-  assert.equal(o.storage.alarm, null);
-  assert.deepEqual(o.storage.alarms.map((t) => (t - t0) / MIN), [10, 13, 39, 64, 67, 72]); // 67: the nudge set at the step end, replaced by the tap
+  assert.equal(o.storage.alarm, t0 + 117 * MIN); // the "¿Cómo salió?" still owed
+  assert.deepEqual(o.storage.alarms.map((t) => (t - t0) / MIN), [10, 13, 39, 64, 67, 72, 117]); // 67: the nudge set at the step end, replaced by the tap
   assert.deepEqual(o.sent.map((p) => p.title), ["Horno caliente", "¿Ya está en el horno?", "Dalo vuelta", "Cambiá el horno a P07", "Listo: pollo al horno con papas"]);
   await o.alarm(); // a retried alarm: nothing new
   assert.equal(o.sent.length, 5);
@@ -533,7 +533,7 @@ test("cook edge: pause and resume are no-ops where the spec says so (waiting, do
   assert.equal(c.state, "done");
   assert.deepEqual(apply(c, "pause", 1, 59 * MIN), c);
   assert.deepEqual(apply(c, "go", 1, 59 * MIN), c);
-  assert.equal(nextAlarm(c), null);
+  assert.equal(nextAlarm(c), 103 * MIN); // only the "¿Cómo salió?" left
 });
 
 test("cook edge: a pending confirmation nudges once; a tap after the nudge starts the clock and no second nudge comes", () => {
@@ -599,7 +599,7 @@ test("cook edge: one step with no preheat and no reminders: wait, run, done", ()
   const r = advance(c, 51 * MIN);
   assert.equal(r.cook.state, "done");
   assert.deepEqual(r.pushes.map((p) => p.title), ["Listo: pollo al horno con papas"]);
-  assert.equal(nextAlarm(r.cook), null);
+  assert.equal(nextAlarm(r.cook), 96 * MIN); // the "¿Cómo salió?"
 });
 
 test("cook object edge: pause clears the alarm, a stale alarm while paused sends nothing, resume sets the shifted one", async () => {
@@ -965,4 +965,101 @@ test("ready by: a phone's 21:00 that lands 200 ms early still says 21:00 (push, 
   const other = await call({ id: addRow(env, { ...twoSteps(), dish: "Pizza" }) });
   assert.equal(other.status, 409);
   assert.equal(other.error, "Ya hay una cocción programada.");
+});
+
+// ---- "¿Cómo salió?" ----
+
+// One step, no preheat, no reminders, running from 0: done at 50 min.
+const oneRun = (plan_id = 7) => {
+  const plan = { ...twoSteps(), steps: [{ ...twoSteps().steps[0], preheat_min: 0, reminders: [] }] };
+  return apply(begin({ ...snap(plan), plan_id }, 0), "go", 0, 0);
+};
+const ASK = ["¿Cómo salió pollo al horno con papas?", "Anotalo y la próxima sale mejor.", "/?v=cook"];
+
+test("ask: a saved plan gets one '¿Cómo salió?' 45 min after it finished, then no alarm", () => {
+  assert.equal(ASK_MS, 45 * MIN);
+  const d = advance(oneRun(), 50 * MIN).cook;
+  assert.equal(d.state, "done");
+  assert.equal(d.done_at, 50 * MIN);
+  assert.equal(nextAlarm(d), 95 * MIN);
+  assert.deepEqual(advance(d, 95 * MIN - 1).pushes, []);
+  const r = advance(d, 95 * MIN);
+  assert.deepEqual(r.pushes.map((p) => [p.title, p.body, p.url]), [ASK]);
+  assert.equal(r.cook.state, "done");
+  assert.equal(nextAlarm(r.cook), null);
+  assert.deepEqual(advance(r.cook, 500 * MIN).pushes, []); // once
+});
+
+test("ask: no plan_id (unsaved idea of the day) never asks", () => {
+  const d = advance(oneRun(null), 50 * MIN).cook;
+  assert.equal(d.state, "done");
+  assert.equal(nextAlarm(d), null);
+  assert.deepEqual(advance(d, 24 * 60 * MIN).pushes, []);
+});
+
+test("ask: a very late alarm sends 'Listo' then the ask, once; done_at is the step's end, not the late now", () => {
+  const r = advance(oneRun(), 3 * 60 * MIN);
+  assert.deepEqual(r.pushes.map((p) => p.title), ["Listo: pollo al horno con papas", ASK[0]]);
+  assert.equal(r.cook.done_at, 50 * MIN);
+  assert.deepEqual(advance(r.cook, 4 * 60 * MIN).pushes, []);
+  // late only for "Listo": the ask waits its 45 min from the step's end
+  const l = advance(oneRun(), 60 * MIN);
+  assert.deepEqual(l.pushes.map((p) => p.title), ["Listo: pollo al horno con papas"]);
+  assert.equal(nextAlarm(l.cook), 95 * MIN);
+});
+
+test("ask: a done cooking from before done_at existed sets no alarm and asks nothing", () => {
+  const old = { ...advance(oneRun(), 50 * MIN).cook, done_at: undefined };
+  assert.equal(nextAlarm(old), null);
+  assert.deepEqual(advance(old, 500 * MIN).pushes, []);
+});
+
+test("ask: scheduled, preheat, both steps, done, then the ask", () => {
+  const ready = T0 + 3 * 60 * MIN;
+  const start = ready - 68 * MIN;
+  let c = begin({ ...snap(), ready_by: ready }, T0);
+  c = advance(c, start + 10 * MIN).cook; // started, preheated
+  c = apply(c, "go", 0, start + 10 * MIN);
+  c = apply(advance(c, start + 60 * MIN).cook, "go", 1, start + 60 * MIN);
+  const d = advance(c, start + 68 * MIN); // = ready
+  assert.deepEqual(d.pushes.map((p) => p.title), ["Listo: pollo al horno con papas"]);
+  assert.equal(d.cook.done_at, ready);
+  assert.equal(nextAlarm(d.cook), ready + ASK_MS);
+  assert.deepEqual(advance(d.cook, ready + ASK_MS).pushes.map((p) => p.title), [ASK[0]]);
+});
+
+test("ask object: rings once, a retried alarm repeats nothing; closed before it, nothing is sent", async () => {
+  const o = fakeEnv().cook;
+  const t0 = o.clock.now;
+  await o.start(snap());
+  await o.act("go", 0); // run at once, done at t0 + 50 + 8
+  await o.ring(); // flip
+  await o.ring(); // step 1 ends
+  await o.act("go", 1);
+  await o.ring(); // done
+  assert.equal(o.storage.alarm, t0 + 58 * MIN + ASK_MS);
+  await o.ring(); // the ask
+  assert.deepEqual(o.sent.slice(-2).map((p) => p.title), ["Listo: pollo al horno con papas", ASK[0]]);
+  assert.equal(o.storage.alarm, null);
+  const n = o.sent.length;
+  await o.alarm(); // retried
+  o.clock.now += 60 * MIN;
+  await o.alarm();
+  assert.equal(o.sent.length, n);
+  assert.equal((await o.view()).asked, true);
+
+  const p = fakeEnv().cook;
+  await p.start(snap());
+  await p.act("go", 0);
+  await p.ring();
+  await p.ring();
+  await p.act("go", 1);
+  await p.ring(); // done
+  const m = p.sent.length;
+  p.clock.now += 10 * MIN;
+  assert.equal(await p.act("cancel", 1), null); // "Anotar cómo salió" or "Cerrar"
+  assert.equal(p.storage.alarm, null);
+  p.clock.now += 60 * MIN;
+  await p.alarm(); // a stray alarm finds no cooking
+  assert.equal(p.sent.length, m);
 });
