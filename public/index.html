@@ -902,6 +902,7 @@ function show(view, back) {
   $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : from === 'book' ? 'Cuaderno' : 'Cocinar';
   const tab = view === 'cook' ? lit && lit.dataset.go : view === 'plan' || form ? from : view === 'today' ? 'home' : view;
   paintLive();
+  wake();
   if (view !== 'cook') paintCookStart();
   if (view === 'home') { paintUsing(); paintIdeas(); } // the Cuaderno may have changed since it was typed; the slot is read now
   if (view === 'home' || view === 'today') freshToday();
@@ -913,6 +914,19 @@ function show(view, back) {
   if (back && view === 'book') { renderBook(); scrollTo(0, bookY); return; } // repaint local changes, no refetch
   scrollTo(0, 0);
   if (view === 'book') refreshBook();
+}
+
+// The screen stays on while they read a plan or the timer. iOS drops the lock in the background: resume() asks again.
+let wakeLock = null; // the lock, or its request in flight
+function wake() {
+  if (!('wakeLock' in navigator)) return;
+  const on = !document.hidden && ['cook', 'plan', 'today'].some((v) => !$('v-' + v).hidden);
+  if (!on && wakeLock) { wakeLock.then((l) => l && l.release()).catch(() => {}); wakeLock = null; }
+  if (!on || wakeLock) return;
+  const p = wakeLock = navigator.wakeLock.request('screen').then((l) => {
+    l.addEventListener('release', () => { if (wakeLock === p) wakeLock = null; });
+    return l;
+  }, () => { if (wakeLock === p) wakeLock = null; });
 }
 
 /* Page peel: a copy of the Cuaderno, between the bars, is cut along a fold that sweeps to the left spine; the cut-off
@@ -2695,6 +2709,7 @@ if (localStorage.getItem(KEY)) {
 }
 // Back from the background (or the back/forward cache): the slot and the day may have turned while the app slept.
 function resume() {
+  wake();
   if (document.hidden) { recipeReq.forEach((r) => (r.slept = true)); return; }
   if (!$('v-home').hidden) { paintIdeas(); freshToday(); }
   if ($('v-gate').hidden) { loadCook(); checkPush().catch(() => {}); } // the other phone may have moved the cooking on
