@@ -1318,8 +1318,13 @@ function paintNote(editing) {
 $('note-picks').addEventListener('click', (e) => {
   const b = e.target.closest('.chip'), t = $('note-input');
   if (!b) return;
-  const v = t.value.trim().replace(/\.$/, '');
-  t.value = (v ? v + '. ' + b.textContent : b.textContent).slice(0, t.maxLength);
+  const v = t.value.trimEnd(), c = b.textContent;
+  // The same pick twice says nothing new ("Perfecto. Perfecto"); one that would not fit whole is left out, never cut mid-word.
+  if (!v.replace(/[.!?]+$/, '').endsWith(c)) {
+    const s = v ? v + (/[.!?]$/.test(v) ? ' ' : '. ') + c : c;
+    if (s.length > t.maxLength) toast('La nota ya está llena.');
+    else t.value = s;
+  }
   t.focus();
 });
 

@@ -31,7 +31,7 @@ function fakeEnv() {
       throw e;
     }
   };
-  return { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)), batch } };
+  return { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)), batch }, COOK: { getByName: () => ({ view: async () => null }) } };
 }
 
 const plan = (step = {}) => ({
@@ -2266,7 +2266,7 @@ test("note adjust: the daily memory reads the plan they cooked with the note, no
 test("note adjust: cooking the adjusted plan makes it the base: the next note adjusts from it, not from the plan before", async () => {
   const env = fakeEnv();
   insert(env, "granola");
-  const cook = { start: async (snap) => ({ cook: { ...snap, plan_id: snap.plan_id }, busy: false }) };
+  const cook = { view: async () => null, start: async (snap) => ({ cook: { ...snap, plan_id: snap.plan_id }, busy: false }) };
   env.COOK = { getByName: () => cook };
   const ai = seqClient(ok(adjusted()), ok(plan({ minutes: 11, note: "Por tu nota: igual que la última vez." })));
   await Promise.all((await saveNote(env, ai.make, GRANOLA_NOTE)).runs);
@@ -2282,7 +2282,7 @@ test("note adjust: a result is dropped when a cook started on the adjusted plan,
   // Adjusted once (base P0, plan P1); a new note asks again from P0; meanwhile they start cooking P1.
   let env = fakeEnv();
   insert(env, "granola");
-  env.COOK = { getByName: () => ({ start: async (snap) => ({ cook: snap, busy: false }) }) };
+  env.COOK = { getByName: () => ({ view: async () => null, start: async (snap) => ({ cook: snap, busy: false }) }) };
   let ai = seqClient(ok(adjusted()));
   await Promise.all((await saveNote(env, ai.make, GRANOLA_NOTE)).runs);
   let hang = hangClient();

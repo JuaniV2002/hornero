@@ -1063,3 +1063,82 @@ test("ask object: rings once, a retried alarm repeats nothing; closed before it,
   await p.alarm(); // a stray alarm finds no cooking
   assert.equal(p.sent.length, m);
 });
+
+test("ask object: a tap after done+45 min sends the owed ask once, the alarm then nothing; view() never marks it", async () => {
+  const o = fakeEnv().cook;
+  await o.start(snap());
+  await o.act("go", 0);
+  await o.ring();
+  await o.ring();
+  await o.act("go", 1);
+  await o.ring(); // done
+  const n = o.sent.length;
+  o.clock.now += ASK_MS + MIN;
+  await o.view();
+  assert.equal(o.sent.length, n); // read-only: nothing sent, nothing stored
+  assert.equal((await o.ctx.storage.get("cook")).asked, undefined);
+  await o.act("pause", 1); // a stray tap on the done step
+  assert.deepEqual(o.sent.slice(n).map((p) => p.title), [ASK[0]]);
+  assert.equal(o.storage.alarm, null);
+  await o.alarm();
+  await o.act("go", 1);
+  assert.equal(o.sent.length, n + 1);
+});
+
+test("ask: pause during the last step, done_at is the real end", () => {
+  let c = apply(advance(apply(begin(snap(), 0), "go", 0, 0), 0).cook, "go", 0, 0); // step 1 running from 0
+  c = advance(c, 50 * MIN).cook;
+  c = apply(c, "go", 1, 60 * MIN); // step 2 runs 8 min from 60
+  c = apply(advance(c, 62 * MIN).cook, "pause", 1, 62 * MIN);
+  c = apply(c, "resume", 1, 100 * MIN); // 6 min left, ends at 106
+  const d = advance(c, 106 * MIN);
+  assert.equal(d.cook.state, "done");
+  assert.equal(d.cook.done_at, 106 * MIN);
+  assert.equal(nextAlarm(d.cook), 106 * MIN + ASK_MS);
+  assert.deepEqual(advance(d.cook, 106 * MIN + ASK_MS - 1).pushes, []);
+});
+
+// A row's cooking, started from the route and run to done with both steps confirmed.
+async function doneCook(env, id) {
+  await handle(req("/api/cook", { method: "POST", body: { id } }), env);
+  const o = env.cook;
+  await o.act("go", 0);
+  await o.ring();
+  await o.ring();
+  await o.act("go", 1);
+  await o.ring();
+  assert.equal((await o.view()).state, "done");
+  return o;
+}
+
+test("ask: a note saved for the finished row closes the cooking: no ask, on either phone; a cleared note or another row's leaves it", async () => {
+  const env = fakeEnv();
+  const id = addRow(env), other = addRow(env, { ...twoSteps(), dish: "Pizza" });
+  const o = await doneCook(env, id);
+  const note = (rid, text) => handle(req(`/api/history/${rid}`, { method: "POST", body: { note: text } }), env);
+  assert.equal((await note(other, "Rica")).status, 200);
+  assert.equal((await note(id, "")).status, 200);
+  assert.equal((await o.view()).state, "done");
+  const n = o.sent.length;
+  assert.equal((await note(id, "Perfecto.")).status, 200);
+  assert.equal(await o.view(), null);
+  assert.equal(o.storage.alarm, null);
+  o.clock.now += ASK_MS + MIN;
+  await o.alarm();
+  assert.equal(o.sent.length, n);
+});
+
+test("ask: deleting the finished row closes its cooking; deleting a row still cooking leaves the clock running", async () => {
+  const env = fakeEnv();
+  const del = (rid) => handle(req(`/api/history/${rid}`, { method: "DELETE" }), env);
+  const id = addRow(env);
+  await handle(req("/api/cook", { method: "POST", body: { id } }), env);
+  assert.equal((await del(id)).status, 200);
+  assert.equal((await env.cook.view()).state, "preheat");
+  await env.cook.act("cancel", 0);
+  const done = addRow(env);
+  const o = await doneCook(env, done);
+  assert.equal((await del(done)).status, 200);
+  assert.equal(await o.view(), null);
+  assert.equal(o.storage.alarm, null);
+});

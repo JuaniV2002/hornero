@@ -468,6 +468,7 @@ async function updateHistory(request, env, id, makeClient, ctx) {
     .bind(favorite === undefined ? null : Number(favorite), note ?? null, id)
     .first();
   if (!row) return fail(404, "No existe esa entrada.");
+  if (note !== undefined && row.note.trim()) await closeDone(env, id);
   // A note the plan does not reflect yet adjusts it for next time, after this answer: the save stays instant.
   // No ctx, no way to keep the run alive past the answer: nothing is started (the tests that save notes without one).
   // `adjusting` tells the phone whether to say so and look again later: not for a plan without oven steps, nor past the model limit.
@@ -526,7 +527,19 @@ async function editRecipe(env, id, body) {
 
 async function deleteHistory(env, id) {
   const row = await env.DB.prepare("DELETE FROM history WHERE id = ? RETURNING id").bind(id).first();
+  if (row) await closeDone(env, id);
   return row ? json({ id: row.id }) : fail(404, "No existe esa entrada.");
+}
+
+// A note written, or the row deleted, settles the house's finished cooking of that row: its "¿Cómo salió?" is no longer owed,
+// on either phone. One still cooking is left alone. Best effort: the save already happened, at worst the ask still comes.
+async function closeDone(env, id) {
+  try {
+    const stub = cookStub(env), c = await stub.view();
+    if (c?.state === "done" && c.plan_id === id) await stub.act("cancel", c.step, c.started_at);
+  } catch (err) {
+    console.error("close error", err?.name);
+  }
 }
 
 /* Idea of the day and "Ideas para ahora" (docs/design-features.md 6 to 8): one model call a day, made by the cron
