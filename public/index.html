@@ -1368,6 +1368,7 @@ $('del').addEventListener('click', async () => {
     keep();
     show('book', from === 'book');
     toast('Borrado del cuaderno');
+    if (cook?.plan_id === id) loadCook(); // the server closed or unplanned its cooking
   } catch (e) {
     if (!(e instanceof AuthError)) toast(e.message);
   } finally {
@@ -1385,6 +1386,7 @@ $('note-form').addEventListener('submit', async (e) => {
     const adjusting = (await update(id, { note }))?.adjusting === true; // the server started adjusting this row's plan to the note
     patchRow(id, { note });
     if (current && current.id === id) paintNote(false);
+    if (cook?.plan_id === id) loadCook(); // a note may have closed its finished cooking
     toast(!note ? 'Nota borrada' : adjusting ? 'Nota guardada. Ajusto el plan para la próxima.' : 'Nota guardada');
     if (adjusting) setTimeout(() => adjusted(id), DEMO ? 3500 : 30_000); // the server gives it about 30 s
   } catch (e) {

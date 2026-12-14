@@ -178,6 +178,13 @@ export const withCooking = (Base) =>
       return c;
     }
 
+    // The row of a cooking still running was deleted: the clock goes on, but no "¿Cómo salió?" is owed for it.
+    async unplan(id, started) {
+      const c = await this.ctx.storage.get("cook");
+      if (!c || c.plan_id !== id || c.started_at !== started) return;
+      await this.save({ ...c, plan_id: null });
+    }
+
     async alarm() {
       const old = await this.ctx.storage.get("cook");
       if (!old) return;

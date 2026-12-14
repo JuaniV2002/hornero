@@ -1128,14 +1128,26 @@ test("ask: a note saved for the finished row closes the cooking: no ask, on eith
   assert.equal(o.sent.length, n);
 });
 
-test("ask: deleting the finished row closes its cooking; deleting a row still cooking leaves the clock running", async () => {
+test("ask: deleting the finished row closes its cooking; deleting a row still cooking leaves the clock running, with no ask", async () => {
   const env = fakeEnv();
   const del = (rid) => handle(req(`/api/history/${rid}`, { method: "DELETE" }), env);
   const id = addRow(env);
   await handle(req("/api/cook", { method: "POST", body: { id } }), env);
   assert.equal((await del(id)).status, 200);
-  assert.equal((await env.cook.view()).state, "preheat");
-  await env.cook.act("cancel", 0);
+  const p = env.cook;
+  assert.equal((await p.view()).state, "preheat");
+  assert.equal((await p.view()).plan_id, null); // "Cerrar" once done, not "Anotar cómo salió"
+  await p.act("go", 0);
+  await p.ring();
+  await p.ring();
+  await p.act("go", 1);
+  await p.ring();
+  assert.equal((await p.view()).state, "done");
+  const n = p.sent.length;
+  p.clock.now += ASK_MS + MIN;
+  await p.alarm();
+  assert.equal(p.sent.length, n);
+  await p.act("cancel", 1);
   const done = addRow(env);
   const o = await doneCook(env, done);
   assert.equal((await del(done)).status, 200);

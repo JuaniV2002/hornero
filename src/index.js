@@ -527,16 +527,19 @@ async function editRecipe(env, id, body) {
 
 async function deleteHistory(env, id) {
   const row = await env.DB.prepare("DELETE FROM history WHERE id = ? RETURNING id").bind(id).first();
-  if (row) await closeDone(env, id);
+  if (row) await closeDone(env, id, true);
   return row ? json({ id: row.id }) : fail(404, "No existe esa entrada.");
 }
 
 // A note written, or the row deleted, settles the house's finished cooking of that row: its "¿Cómo salió?" is no longer owed,
-// on either phone. One still cooking is left alone. Best effort: the save already happened, at worst the ask still comes.
-async function closeDone(env, id) {
+// on either phone. One still cooking keeps its clock; a deleted row's (`deleted`) only stops owing the ask.
+// Best effort: the save already happened, at worst the ask still comes.
+async function closeDone(env, id, deleted = false) {
   try {
     const stub = cookStub(env), c = await stub.view();
-    if (c?.state === "done" && c.plan_id === id) await stub.act("cancel", c.step, c.started_at);
+    if (c?.plan_id !== id) return;
+    if (c.state === "done") await stub.act("cancel", c.step, c.started_at);
+    else if (deleted) await stub.unplan(id, c.started_at);
   } catch (err) {
     console.error("close error", err?.name);
   }
