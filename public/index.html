@@ -318,6 +318,10 @@ li:last-child>.row{border-bottom:0}
 /* Timer: the oven's own glass */
 #v-cook .title{margin-bottom:12px}
 #cook-start{margin-bottom:16px}
+.when{margin-bottom:12px}
+.when label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:700}
+.when .field{flex:none;width:auto;min-width:120px;min-height:44px;padding:8px 12px;font-weight:700}
+.when .hint{margin-top:6px;text-align:left}
 .glass{margin-bottom:14px;padding:14px 12px 15px;border:1px solid #4A3D33;border-radius:10px;background:linear-gradient(#3B2A20,#1B110B);color:#EFEAE0;text-align:center;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 1px 0 #fff,0 12px 18px -13px rgba(var(--shade),.6)}
 .glass .what{font-weight:700;font-size:16px;line-height:1.3}
@@ -481,6 +485,10 @@ li:last-child>.row{border-bottom:0}
     </div>
     <div id="plan-oven">
       <div class="meta sub" id="plan-meta"></div>
+      <div class="when" id="cook-when" hidden>
+        <label>Para comer a las <input class="field" type="time"></label>
+        <p class="sub hint" hidden></p>
+      </div>
       <button class="btn btn-main btn-wide" id="cook-start" type="button" hidden>Empezar cocción</button>
       <div id="cook-busy" hidden>
         <p class="sub" id="cook-busy-text"></p>
@@ -541,6 +549,10 @@ li:last-child>.row{border-bottom:0}
         <h3>Consejo</h3>
         <p id="today-tip-text"></p>
       </aside>
+      <div class="when" id="today-when" hidden>
+        <label>Para comer a las <input class="field" type="time"></label>
+        <p class="sub hint" hidden></p>
+      </div>
       <button class="btn btn-wide" id="today-cook" type="button">Empezar cocción</button>
       <div id="today-busy" hidden>
         <p class="sub" id="today-busy-text"></p>
@@ -920,7 +932,7 @@ function show(view, back) {
 let wakeLock = null; // the lock, or its request in flight
 function wake() {
   if (!('wakeLock' in navigator)) return;
-  const on = !document.hidden && ['cook', 'plan', 'today'].some((v) => !$('v-' + v).hidden);
+  const on = !document.hidden && ['cook', 'plan', 'today'].some((v) => !$('v-' + v).hidden) && ($('v-cook').hidden || !cook || cook.state !== 'scheduled'); // hours to wait: let it sleep
   if (!on && wakeLock) { wakeLock.then((l) => l && l.release()).catch(() => {}); wakeLock = null; }
   if (!on || wakeLock) return;
   const p = wakeLock = navigator.wakeLock.request('screen').then((l) => {
@@ -1936,6 +1948,8 @@ let cookBack = 'home';    // view "Volver" returns to
 let nowDone = '';         // reminder card closed with "Hecho" on this phone
 const srvNow = () => Date.now() + skew;
 const lowFirst = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+const hhmm = (ms) => { const d = new Date(ms - skew); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }; // a server moment on this phone's clock
+const fmtH = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s < 3600 ? fmt(ms) : Math.floor(s / 3600) + ':' + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60); }; // a scheduled start, up to 24 h
 const fmt = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60); }; // minutes up to 300, no hours
 const rems = (s) => (Array.isArray(s.reminders) ? s.reminders : []);
 const setText = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; }; // live regions speak only on a change
@@ -1968,7 +1982,7 @@ function loadCook() {
 
 // The next moment the server moves the state on, or null when only a tap does.
 function cookNextAt(c) {
-  if (c.state === 'preheat') return c.ends_at;
+  if (c.state === 'preheat' || c.state === 'scheduled') return c.ends_at;
   if (c.state !== 'run') return null;
   const s = c.plan.steps[c.step], r = rems(s)[c.rem];
   return r ? Math.min(c.ends_at - (s.minutes - r.at_min) * MIN, c.ends_at) : c.ends_at;
@@ -1984,6 +1998,7 @@ function tickCook() {
 }
 
 function paintCookAll() {
+  wake();
   paintCook();
   paintLive();
   paintCookStart();
@@ -2025,20 +2040,21 @@ function paintCook() {
   setText('cook-dish', c.dish);
   glass.classList.toggle('idle', st !== 'preheat' && st !== 'run' && st !== 'done');
   setText('cook-what', {
+    scheduled: (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(c.ends_at),
     preheat: 'Precalentando',
     wait_food: steps[0].preheat_min > 0 ? 'Meté la comida' : 'Prendé el horno y meté la comida',
     wait_change: 'Cambiá el programa',
     paused: 'En pausa',
     done: 'Se cumplió el tiempo',
   }[st] || (steps.length > 1 ? 'Paso ' + (c.step + 1) + ' de ' + steps.length + ': ' : '') + (s.purpose || 'Cocción'));
-  setClock(st === 'done' ? 'Listo' : fmt(left));
+  setClock(st === 'done' ? 'Listo' : st === 'scheduled' ? fmtH(left) : fmt(left));
 
   if (st === 'run') { // always the nearest event
     const r = rems(s)[c.rem], at = cookNextAt(c), n = steps[c.step + 1], ms = at - now;
     setNext(ms < MIN ? 'En menos de 1 min: ' : 'En ' + Math.floor(ms / MIN) + ' min: ',
       r && at < c.ends_at ? lowFirst(r.text) : n ? 'cambiar a ' + n.program + ', ' + n.temp_c + ' °C, nivel ' + n.position : 'listo');
   } else {
-    setNext({ preheat: 'Después: meter la comida', paused: 'Los avisos también están en pausa', done: 'Ya se puede sacar del horno' }[st] || 'El reloj arranca cuando toques el botón');
+    setNext({ scheduled: 'Para comer a las ' + hhmm(c.ready_by), preheat: 'Después: meter la comida', paused: 'Los avisos también están en pausa', done: 'Ya se puede sacar del horno' }[st] || 'El reloj arranca cuando toques el botón');
   }
 
   // what is left, confirmations not counted
@@ -2072,10 +2088,10 @@ function paintCook() {
 
   const go = $('cook-go');
   go.hidden = st === 'run';
-  go.textContent = { preheat: 'Ya está en el horno', wait_food: 'Ya está en el horno', wait_change: 'Ya cambié el programa', paused: 'Seguir',
+  go.textContent = { scheduled: 'Empezar ya', preheat: 'Ya está en el horno', wait_food: 'Ya está en el horno', wait_change: 'Ya cambié el programa', paused: 'Seguir',
     done: c.plan_id != null ? 'Anotar cómo salió' : 'Cerrar' }[st] || '';
-  go.classList.toggle('btn-main', st !== 'preheat'); // cream while the oven heats: the food can go in early
-  const hint = st === 'preheat' ? '¿Ya está caliente? Meté la comida y tocá el botón.'
+  go.classList.toggle('btn-main', st !== 'preheat' && st !== 'scheduled'); // cream while the oven heats: the food can go in early
+  const hint = st === 'scheduled' ? 'Te avisamos cuando sea la hora.' : st === 'preheat' ? '¿Ya está caliente? Meté la comida y tocá el botón.'
     : st === 'wait_change' && s.preheat_min > 0 ? 'El horno tarda unos minutos en llegar a ' + s.temp_c + ' °C.' : '';
   $('cook-hint').hidden = !hint;
   setText('cook-hint', hint);
@@ -2095,11 +2111,11 @@ function paintCook() {
 // Header strip on every view but the timer (and the gate).
 function paintLive() {
   const live = $('live'), c = cook;
-  document.querySelector('.brand').classList.toggle('steam', !!c && c.state !== 'done' && $('v-gate').hidden); // done waits to be closed, not cooking
+  document.querySelector('.brand').classList.toggle('steam', !!c && c.state !== 'done' && c.state !== 'scheduled' && $('v-gate').hidden); // done waits to be closed, not cooking
   live.hidden = !c || !$('v-cook').hidden || !$('v-gate').hidden;
   if (live.hidden) return;
   const s = c.plan.steps[c.step], st = c.state;
-  setText('live-text', { preheat: 'Precalentando', wait_food: 'Meté la comida', wait_change: 'Cambiá a ' + s.program, paused: 'En pausa', done: 'Listo: ' + lowFirst(c.dish) }[st] || c.dish);
+  setText('live-text', { scheduled: 'Prendé el horno a las ' + hhmm(c.ends_at), preheat: 'Precalentando', wait_food: 'Meté la comida', wait_change: 'Cambiá a ' + s.program, paused: 'En pausa', done: 'Listo: ' + lowFirst(c.dish) }[st] || c.dish);
   const t = st === 'paused' ? c.left_ms : st === 'preheat' || st === 'run' ? c.ends_at - srvNow() : null;
   $('live-time').hidden = t == null;
   setText('live-time', t == null ? '' : fmt(t));
@@ -2130,7 +2146,7 @@ async function cookAct(action) {
   cookGen++;
   paintCook();
   try {
-    const d = await api('/api/cook/act', { action, step: cook.step, started_at: cook.started_at });
+    const d = await api('/api/cook/act', { action, step: cook.step, started_at: cook.started_at, ...(cook.state === 'scheduled' ? { state: 'scheduled' } : {}) });
     cookGen++; // a GET sent while this was in flight may answer after it
     setCook(d);
     if (!cook && action !== 'cancel') { leaveCook(); toast('No hay ninguna cocción en marcha'); return false; } // the other phone closed it
@@ -2146,6 +2162,7 @@ async function cookAct(action) {
 
 $('cook-go').addEventListener('click', async () => {
   if (!cook) return;
+  if (cook.state === 'scheduled' && srvNow() >= cook.ends_at) { loadCook(); return; } // already started: a go now would skip the preheat
   if (cook.state === 'paused') { cookAct('resume'); return; }
   if (cook.state !== 'done') { cookAct('go'); return; }
   const id = cook.plan_id;
@@ -2167,19 +2184,43 @@ $('cook-now-ok').addEventListener('click', (e) => { nowDone = e.currentTarget.da
 $('live').addEventListener('click', openCook);
 
 // "Empezar cocción" on the plan screen and on the idea of the day (3.1).
-function cookBtns(btn, busy, busyText, steps, same, canStart) {
+function cookBtns(btn, busy, busyText, steps, same, canStart, when, key) {
   const other = !!cook && !same;
   btn.hidden = !steps.length || !canStart || other;
   busy.hidden = !steps.length || !other;
-  if (other) busyText.textContent = 'Ya hay una cocción en marcha: ' + cook.dish + '.';
+  if (other) busyText.textContent = 'Ya hay una cocción ' + (cook.state === 'scheduled' ? 'programada' : 'en marcha') + ': ' + cook.dish + '.';
+  if (when.dataset.k !== key) { when.dataset.k = key; when.querySelector('input').value = ''; } // another plan: start now again
+  when.hidden = btn.hidden || !!cook;
+  if (!when.hidden) paintWhen(when, steps);
   if (!btn.disabled) btn.textContent = cook && same ? 'Ver el reloj' : 'Empezar cocción';
 }
 function paintCookStart() {
-  if (current) cookBtns($('cook-start'), $('cook-busy'), $('cook-busy-text'), current.plan.steps, !!cook && cook.plan_id != null && cook.plan_id === current.id, current.id != null);
+  if (current) cookBtns($('cook-start'), $('cook-busy'), $('cook-busy-text'), current.plan.steps, !!cook && cook.plan_id != null && cook.plan_id === current.id, current.id != null,
+    $('cook-when'), String(current.id));
   const t = todayNow(), idea = ideaRow(t);
   if (idea) cookBtns($('today-cook'), $('today-busy'), $('today-busy-text'), idea.plan.steps,
-    !!cook && (cook.day === t.day || (cook.plan_id != null && cook.plan_id === t.idea.row_id)), true);
+    !!cook && (cook.day === t.day || (cook.plan_id != null && cook.plan_id === t.idea.row_id)), true, $('today-when'), t.day);
 }
+
+// "Para comer a las": an empty time starts now. A time more than an hour ago is tomorrow's; one too close starts now.
+const planMin = (steps) => (Number.isInteger(steps[0].preheat_min) && steps[0].preheat_min > 0 ? Math.min(steps[0].preheat_min, 30) : 0) + steps.reduce((t, s) => t + s.minutes, 0);
+function readyAt(when, steps) {
+  const v = when.querySelector('input').value;
+  if (!v) return null;
+  const [hh, mm] = v.split(':').map(Number), d = new Date();
+  d.setHours(hh, mm, 0, 0);
+  let ready = d.getTime() + skew;
+  if (ready < srvNow() - 60 * MIN) ready += 24 * 60 * MIN;
+  const start = ready - planMin(steps) * MIN;
+  return { ready, start, late: start <= srvNow() };
+}
+function paintWhen(when, steps) {
+  const r = readyAt(when, steps), hint = when.querySelector('.hint');
+  hint.hidden = !r;
+  if (r) hint.textContent = r.late ? 'No llega a tiempo: empieza ya.' : (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(r.start) + '.';
+}
+const readyBody = (when, steps) => { const r = readyAt(when, steps); return r && !r.late ? { ready_by: r.ready } : {}; };
+for (const w of ['cook-when', 'today-when']) $(w).querySelector('input').addEventListener('input', paintCookStart);
 
 async function startCooking(body, btn) {
   if (cook) { openCook(); return; } // the button only shows over another dish's cooking as "Ver el reloj" of this one
@@ -2191,6 +2232,7 @@ async function startCooking(body, btn) {
     const d = await api('/api/cook', body);
     cookGen++;
     setCook(d);
+    for (const w of ['cook-when', 'today-when']) $(w).querySelector('input').value = '';
     openCook();
   } catch (e) {
     if (!(e instanceof AuthError)) { toast(e.message); loadCook(); } // another dish may have started on the other phone
@@ -2199,8 +2241,8 @@ async function startCooking(body, btn) {
     paintCookStart();
   }
 }
-$('cook-start').addEventListener('click', () => { if (current && current.id != null) startCooking({ id: current.id }, $('cook-start')); });
-$('today-cook').addEventListener('click', () => { const t = todayNow(); if (t) startCooking({ day: t.day }, $('today-cook')); });
+$('cook-start').addEventListener('click', () => { if (current && current.id != null) startCooking({ id: current.id, ...readyBody($('cook-when'), current.plan.steps) }, $('cook-start')); });
+$('today-cook').addEventListener('click', () => { const t = todayNow(), i = t && ideaRow(t); if (i) startCooking({ day: t.day, ...readyBody($('today-when'), i.plan.steps) }, $('today-cook')); });
 $('cook-busy-open').addEventListener('click', openCook);
 $('today-busy-open').addEventListener('click', openCook);
 
@@ -2457,12 +2499,14 @@ function demoSeed() {
   ];
 }
 // The cooking of src/cook.js in short (no pushes, no nudges), in real minutes. From the console: demo.cook.ends_at = Date.now() moves it on.
+const demoFirst = (plan, at) => (plan.steps[0].preheat_min > 0 ? { state: 'preheat', ends_at: at + plan.steps[0].preheat_min * 60000 } : { state: 'wait_food', ends_at: null });
 function demoCookNow() {
   const c = demo.cook, now = Date.now();
   for (let more = true; c && more; ) {
     more = false;
     const s = c.plan.steps[c.step], r = (s.reminders || [])[c.rem];
-    if (c.state === 'preheat' && now >= c.ends_at) { Object.assign(c, { state: 'wait_food', ends_at: null }); more = true; }
+    if (c.state === 'scheduled' && now >= c.ends_at) { Object.assign(c, demoFirst(c.plan, c.ends_at)); more = true; }
+    else if (c.state === 'preheat' && now >= c.ends_at) { Object.assign(c, { state: 'wait_food', ends_at: null }); more = true; }
     else if (c.state === 'run' && now >= c.ends_at) {
       Object.assign(c, c.plan.steps[c.step + 1] ? { state: 'wait_change', step: c.step + 1, rem: 0, ends_at: null } : { state: 'done', ends_at: null });
       more = true;
@@ -2476,9 +2520,9 @@ function demoCook(path, body, method) {
     if (demo.cook) throw new Error('Ya hay una cocción en marcha.');
     const row = body.id != null ? demo.rows.find((r) => r.id === body.id) : demo.today && body.day === demo.today.day ? { ...demo.today.idea, id: demo.today.idea.row_id } : null;
     if (!row) throw new Error(body.id != null ? 'Ese plato ya no está en el cuaderno.' : 'No hay idea para ese día.');
-    const plan = structuredClone(row.plan), now = Date.now(), pre = plan.steps[0].preheat_min;
+    const plan = structuredClone(row.plan), now = Date.now(), at = body.ready_by ? body.ready_by - planMin(plan.steps) * 60000 : 0;
     demo.cook = { dish: row.recipe_src === 'mine' ? row.dish : plan.dish || row.dish, plan, plan_id: row.id ?? null, day: body.day || null, step: 0, rem: 0, started_at: now,
-      ...(pre > 0 ? { state: 'preheat', ends_at: now + pre * 60000 } : { state: 'wait_food', ends_at: null }) };
+      ...(at > now ? { state: 'scheduled', ends_at: at, ready_by: body.ready_by } : demoFirst(plan, now)) };
     if (body.id != null) row.plan_base = null; // the plan they cook is what their next note is about, like the server's startCook
   } else if (path === '/api/cook/act') {
     demoCookNow();
@@ -2486,7 +2530,9 @@ function demoCook(path, body, method) {
     if (c && body.started_at != null && body.started_at !== c.started_at) return demoCookNow(); // a tap for an older cooking
     if (c && body.action === 'cancel') demo.cook = null;
     else if (c && body.step === c.step) {
-      if (body.action === 'go' && ['preheat', 'wait_food', 'wait_change'].includes(c.state)) Object.assign(c, { state: 'run', ends_at: now + c.plan.steps[c.step].minutes * 60000, rem: 0 });
+      if (body.action === 'go' && body.state === 'scheduled' && c.state !== 'scheduled') {} // the oven already started
+      else if (body.action === 'go' && c.state === 'scheduled') Object.assign(c, demoFirst(c.plan, now));
+      else if (body.action === 'go' && ['preheat', 'wait_food', 'wait_change'].includes(c.state)) Object.assign(c, { state: 'run', ends_at: now + c.plan.steps[c.step].minutes * 60000, rem: 0 });
       if (body.action === 'pause' && (c.state === 'preheat' || c.state === 'run')) Object.assign(c, { state: 'paused', paused_from: c.state, left_ms: Math.max(0, c.ends_at - now), ends_at: null });
       if (body.action === 'resume' && c.state === 'paused') Object.assign(c, { state: c.paused_from, ends_at: now + c.left_ms, left_ms: null, paused_from: null });
     }

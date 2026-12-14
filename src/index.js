@@ -994,7 +994,13 @@ function cookPlan(plan) {
 async function startCook(request, env) {
   const body = await readBody(request, PUSH_BODY_MAX);
   if (body instanceof Response) return body;
-  const { id, day } = body;
+  const { id, day, ready_by } = body;
+  // optional: when they want to eat (epoch ms), within the next 24 h
+  if (ready_by !== undefined) {
+    if (!Number.isInteger(ready_by)) return fail(400, "Pedido inválido.");
+    if (ready_by <= Date.now()) return fail(400, "Esa hora ya pasó.");
+    if (ready_by > Date.now() + 24 * 3_600_000) return fail(400, "Elegí una hora dentro de las próximas 24 horas.");
+  }
   let snap, cooked;
   if (Number.isInteger(id) && id > 0 && id < 1e15) {
     const row = await env.DB.prepare("SELECT dish, plan, recipe_src FROM history WHERE id = ?").bind(id).first();
@@ -1011,6 +1017,7 @@ async function startCook(request, env) {
   } else return fail(400, "Pedido inválido.");
   snap.plan = cookPlan(snap.plan);
   if (!snap.plan) return fail(400, "Este plan no lleva horno.");
+  if (ready_by !== undefined) snap.ready_by = ready_by;
   const { cook, busy } = await cookStub(env).start(snap);
   // The plan they cook is the one their next note is about: a note adjusts from it, not from the plan before it was adjusted.
   if (!busy && cooked) await env.DB.prepare("UPDATE history SET plan_base = NULL WHERE id = ? AND plan = ?").bind(id, cooked).run();
@@ -1022,10 +1029,11 @@ async function startCook(request, env) {
 async function actCook(request, env) {
   const body = await readBody(request, PUSH_BODY_MAX);
   if (body instanceof Response) return body;
-  const { action, step, started_at } = body;
+  const { action, step, started_at, state } = body;
   if (!ACTIONS.includes(action) || !Number.isInteger(step) || step < 0 || step > 3) return fail(400, "Pedido inválido.");
   if (started_at !== undefined && !(Number.isInteger(started_at) && started_at > 0)) return fail(400, "Pedido inválido.");
-  return cookJson(await cookStub(env).act(action, step, started_at ?? null));
+  if (state !== undefined && state !== "scheduled") return fail(400, "Pedido inválido."); // the state the phone showed, only this one matters
+  return cookJson(await cookStub(env).act(action, step, started_at ?? null, state ?? null));
 }
 
 // Workers Rate Limiting binding; none bound (tests, local dev without it) means no limit.

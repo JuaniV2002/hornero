@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle, dailyPush, scheduled } from "../src/index.js";
-import { begin, advance, apply, nextAlarm, withCooking, NUDGE_MS } from "../src/cook.js";
+import { begin, advance, apply, nextAlarm, withCooking, NUDGE_MS, hhmm } from "../src/cook.js";
 import { encrypt, vapidAuth, publicKey, b64u, unb64u, pushAll } from "../src/push.js";
 import { cleanPlan, RESPONSE_SCHEMA } from "../src/oven.js";
 
@@ -803,4 +803,120 @@ test("start: a note that adjusts the row's plan mid-cook leaves the running cook
   const now = (await (await handle(req("/api/cook"), env)).json()).cook;
   assert.deepEqual(now.plan, started.plan); // the cook keeps its own copy (src/cook.js never reads history)
   assert.equal(now.plan.steps[0].minutes, 50);
+});
+
+// ---- ready by (to eat at a set time) ----
+
+const T0 = Date.parse("2026-12-10T21:00:00Z"); // 18:00 in Argentina
+const without = (c, ...keys) => Object.fromEntries(Object.entries(c).filter(([k]) => !keys.includes(k)));
+
+test("ready by: hhmm is Argentina's 24 h clock", () => {
+  assert.equal(hhmm(T0), "18:00");
+  assert.equal(hhmm(Date.parse("2026-12-11T03:05:00Z")), "00:05");
+});
+
+test("ready by: scheduled until the start, one push, then the cooking as begin would have made it then", () => {
+  const ready = T0 + 3 * 60 * MIN; // 21:00 ART
+  const start = ready - (10 + 50 + 8) * MIN; // step 1's preheat plus both steps
+  let c = begin({ ...snap(), ready_by: ready }, T0);
+  assert.equal(c.state, "scheduled");
+  assert.equal(c.ends_at, start);
+  assert.equal(c.ready_by, ready);
+  assert.equal(nextAlarm(c), start);
+  assert.deepEqual(advance(c, start - 1).pushes, []);
+  const r = advance(c, start);
+  c = r.cook;
+  assert.deepEqual(r.pushes, [{ title: "Prendé el horno", body: "Pollo al horno con papas: P01, 200 °C, nivel B. Para comer a las 21:00.", url: "/?v=cook" }]);
+  assert.equal(c.started_at, T0); // the cooking the phones tap on stays the same one
+  assert.deepEqual(without(c, "ready_by", "started_at"), without(begin(snap(), start), "started_at"));
+  assert.equal(nextAlarm(c), start + 10 * MIN);
+  assert.deepEqual(advance(c, start).pushes, []); // once
+  assert.equal(advance(c, start + 10 * MIN).pushes[0].title, "Horno caliente"); // then as today
+});
+
+test("ready by: a start already due starts now, exactly as without it", () => {
+  assert.deepEqual(begin({ ...snap(), ready_by: T0 + 68 * MIN }, T0), begin(snap(), T0));
+  assert.deepEqual(begin({ ...snap(), ready_by: T0 + 30 * MIN }, T0), begin(snap(), T0));
+  assert.equal(begin({ ...snap(), ready_by: T0 + 68 * MIN + 1 }, T0).state, "scheduled");
+});
+
+test("ready by: a plan with no preheat says to put the food in and waits for it", () => {
+  const plan = twoSteps();
+  plan.steps[0].preheat_min = 0;
+  const ready = T0 + 2 * 60 * MIN;
+  const c = begin({ ...snap(plan), ready_by: ready }, T0);
+  const start = ready - 58 * MIN;
+  assert.equal(c.ends_at, start);
+  const r = advance(c, start + MIN);
+  assert.deepEqual(r.pushes.map((p) => p.title), ["Prendé el horno y meté la comida"]);
+  assert.equal(r.cook.state, "wait_food");
+  assert.equal(r.cook.since, start); // anchored at the start, not at the late alarm
+  assert.equal(nextAlarm(r.cook), start + NUDGE_MS);
+});
+
+test("ready by: go while scheduled starts the oven now (not the clock); pause does nothing; cancel ends it", () => {
+  const c = begin({ ...snap(), ready_by: T0 + 5 * 60 * MIN }, T0);
+  const go = apply(c, "go", 0, T0 + MIN);
+  assert.equal(go.state, "preheat");
+  assert.equal(go.ends_at, T0 + 11 * MIN);
+  assert.equal(go.started_at, T0);
+  const plan = twoSteps();
+  plan.steps[0].preheat_min = 0;
+  const w = apply(begin({ ...snap(plan), ready_by: T0 + 5 * 60 * MIN }, T0), "go", 0, T0 + MIN);
+  assert.equal(w.state, "wait_food");
+  assert.equal(w.since, T0 + MIN);
+  assert.equal(apply(c, "pause", 0, T0 + MIN), c);
+  assert.equal(apply(c, "go", 1, T0 + MIN), c); // a tap for another step
+  assert.equal(apply(c, "cancel", 0, T0 + MIN), null);
+});
+
+test("ready by object: the alarm at the start pushes once; a tap before that alarm still reaches the cooking", async () => {
+  const env = fakeEnv();
+  const cook = env.cook;
+  const ready = T0 + 3 * 60 * MIN, start = ready - 68 * MIN;
+  const { cook: c } = await cook.start({ ...snap(), ready_by: ready });
+  assert.equal(c.state, "scheduled");
+  assert.equal(cook.storage.alarm, start);
+  await cook.ring();
+  assert.deepEqual(cook.sent.map((p) => p.title), ["Prendé el horno"]);
+  assert.equal((await cook.storage.get("cook")).state, "preheat");
+  await cook.alarm(); // a retried alarm sends nothing again
+  assert.equal(cook.sent.length, 1);
+  await cook.act("cancel", 0, c.started_at);
+
+  const { cook: d } = await cook.start({ ...snap(), ready_by: cook.clock.now + 3 * 60 * MIN });
+  cook.clock.now = d.ends_at + MIN; // due, alarm not rung yet
+  const late = await cook.act("go", 0, d.started_at, "scheduled"); // "Empezar ya" sent from the scheduled screen
+  assert.equal(late.state, "preheat"); // the oven first, never straight to the clock
+  assert.equal((await cook.act("go", 0, d.started_at)).state, "run"); // "Ya está en el horno" from the preheat screen
+  assert.deepEqual(cook.sent.slice(1).map((p) => p.title), ["Prendé el horno"]); // owed push still goes out
+});
+
+test("ready by routes: checked at the door, scheduled is the house's one cooking, go and cancel from either phone", async () => {
+  const env = fakeEnv();
+  env.cook.clock.now = Date.now();
+  const call = async (body, path = "/api/cook") => {
+    const res = await handle(req(path, { method: "POST", body }), env);
+    return { status: res.status, ...(await res.json()) };
+  };
+  const id = addRow(env);
+  for (const ready_by of ["x", 1.5, null, Date.now() - MIN, Date.now() + 25 * 60 * MIN]) {
+    assert.equal((await call({ id, ready_by })).status, 400, String(ready_by));
+  }
+  assert.equal((await call({ id, ready_by: Date.now() - MIN })).error, "Esa hora ya pasó.");
+  assert.equal((await call({ id })).cook.state, "preheat"); // absent: as today
+  await call({ action: "cancel", step: 0 }, "/api/cook/act");
+  let r = await call({ id, ready_by: Date.now() + 5 * 60 * MIN });
+  assert.equal(r.status, 200);
+  assert.equal(r.cook.state, "scheduled");
+  assert.equal((await call({ id })).status, 200); // same plan: opens the clock
+  assert.equal((await call({ id: addRow(env, { ...twoSteps(), dish: "Pizza" }) })).status, 409);
+  assert.equal((await call({ action: "go", step: 0, state: "run" }, "/api/cook/act")).status, 400);
+  const tap = { action: "go", step: 0, started_at: r.cook.started_at, state: "scheduled" };
+  r = await call(tap, "/api/cook/act");
+  assert.equal(r.cook.state, "preheat");
+  r = await call(tap, "/api/cook/act"); // the other phone's "Empezar ya", too late
+  assert.equal(r.cook.state, "preheat");
+  r = await call({ action: "cancel", step: 0 }, "/api/cook/act");
+  assert.equal(r.cook, null);
 });

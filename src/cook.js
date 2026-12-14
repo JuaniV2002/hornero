@@ -12,13 +12,25 @@ const low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 const stepMs = (c) => c.plan.steps[c.step].minutes * MIN;
 const reminderAt = (c, r) => c.ends_at - stepMs(c) + r.at_min * MIN; // the step's start moves with every pause
 
-// A new cooking. Only step 1 preheats (3.2); without a preheat it waits for the food at once.
+// "HH:MM" in Argentina (fixed UTC-3), for the pushes.
+export const hhmm = (ms) =>
+  new Date(ms).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+// The oven's first moment at `at`. Only step 1 preheats (3.2); without a preheat it waits for the food at once.
+const firstState = (plan, at) => {
+  const pre = plan.steps[0].preheat_min;
+  return pre > 0 ? { state: "preheat", ends_at: at + pre * MIN } : { state: "wait_food", ends_at: null, since: at, nudged: false };
+};
+
+// A new cooking. With `ready_by` (to eat at that time) it waits "scheduled" until the start that gets there: step 1's
+// preheat plus every step's minutes before it, confirmations not counted. A start already due starts now, as without it.
 export function begin(snap, now) {
   const base = { dish: snap.dish, plan: snap.plan, plan_id: snap.plan_id ?? null, day: snap.day ?? null, step: 0, rem: 0, started_at: now };
-  const pre = snap.plan.steps[0].preheat_min;
-  return pre > 0
-    ? { ...base, state: "preheat", ends_at: now + pre * MIN }
-    : { ...base, state: "wait_food", ends_at: null, since: now, nudged: false };
+  if (snap.ready_by != null) {
+    const at = snap.ready_by - (snap.plan.steps[0].preheat_min + snap.plan.steps.reduce((t, s) => t + s.minutes, 0)) * MIN;
+    if (at > now) return { ...base, state: "scheduled", ends_at: at, ready_by: snap.ready_by };
+  }
+  return { ...base, ...firstState(snap.plan, now) };
 }
 
 // Everything due up to `now`: the new cooking and the pushes it owes, in order.
@@ -27,6 +39,14 @@ export function advance(cook, now) {
   const pushes = [];
   const push = (title, body) => pushes.push({ title, body, url: "/?v=cook" });
   for (;;) {
+    if (c.state === "scheduled" && now >= c.ends_at) {
+      // started_at stays: it is the cooking the phones tap on
+      Object.assign(c, firstState(c.plan, c.ends_at));
+      const s = c.plan.steps[0];
+      push(c.state === "preheat" ? "Prendé el horno" : "Prendé el horno y meté la comida",
+        `${c.dish}: ${s.program}, ${s.temp_c} °C, nivel ${s.position}. Para comer a las ${hhmm(c.ready_by)}.`);
+      continue;
+    }
     if (c.state === "preheat" && now >= c.ends_at) {
       Object.assign(c, { state: "wait_food", since: c.ends_at, ends_at: null, nudged: false });
       push("Horno caliente", 'Meté la comida y tocá "Ya está en el horno".');
@@ -64,7 +84,7 @@ export function advance(cook, now) {
 
 // When the alarm should ring next, or null when nothing is due without a tap.
 export function nextAlarm(c) {
-  if (c.state === "preheat") return c.ends_at;
+  if (c.state === "preheat" || c.state === "scheduled") return c.ends_at;
   if (c.state === "wait_food" || c.state === "wait_change") return c.nudged ? null : c.since + NUDGE_MS;
   if (c.state === "run") {
     const r = stepReminders(c.plan.steps[c.step])[c.rem];
@@ -80,6 +100,7 @@ export const ACTIONS = ["go", "pause", "resume", "cancel"];
 export function apply(c, action, step, now) {
   if (action === "cancel") return null; // also "Cerrar" and "Anotar cómo salió" on a finished one
   if (step !== c.step) return c;
+  if (action === "go" && c.state === "scheduled") return { ...c, ...firstState(c.plan, now) }; // start now: the oven first, not the clock
   if (action === "go" && ["preheat", "wait_food", "wait_change"].includes(c.state)) {
     return { ...c, state: "run", ends_at: now + stepMs(c), rem: 0, since: null, nudged: false };
   }
@@ -134,13 +155,15 @@ export const withCooking = (Base) =>
     }
 
     // `started` (the cooking's started_at, when the phone sends it) ties the tap to the cooking it saw: a stale "Cerrar" or
-    // "Cancelar" can't end a newer one. A mismatch changes nothing; the alarm still sends what is due.
-    async act(action, step, started = null) {
+    // "Cancelar" can't end a newer one. A mismatch changes nothing; the alarm still sends what is due. `seen` "scheduled" marks a
+    // "go" sent from the scheduled screen: once the oven has started (its time came, the other phone was faster) it would skip it.
+    async act(action, step, started = null, seen = null) {
       const old = await this.ctx.storage.get("cook");
       if (!old) return null;
       const now = this.now();
       const { cook, pushes } = advance(old, now);
       if (started !== null && started !== old.started_at) return cook;
+      if (action === "go" && seen === "scheduled" && cook.state !== "scheduled") return cook;
       const c = apply(cook, action, step, now);
       await this.save(c);
       if (action !== "cancel") await this.send(pushes); // a cancelled cooking owes nothing
