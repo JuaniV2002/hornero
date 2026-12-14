@@ -534,7 +534,6 @@ li:last-child>.row{border-bottom:0}
       <button class="btn btn-wide" type="button" id="fav" aria-pressed="false">
         <svg aria-hidden="true"><use href="#i-star"/></svg><span id="fav-txt">Guardar en recetas</span>
       </button>
-      <button class="quiet" type="button" id="again" hidden>¿No te convence? Pedir otra sugerencia</button>
       <button class="quiet" type="button" id="del">Borrar del cuaderno</button>
     </div>
   </section>
@@ -1116,7 +1115,6 @@ function openPlan(row, origin, cached, onRecipe) {
   $('plan-tip').hidden = !steps.length || !plan.tip;
   $('plan-tip-text').textContent = plan.tip || '';
 
-  $('again').hidden = !saved; // asks the assistant again and replaces this saved plan
   // a saved note is the first thing to read before cooking it again
   if (row.note) box.before($('note-sec')); else $('plan-own').prepend($('note-sec'));
   $('plan-own').hidden = $('plan-tabs').hidden = row.id == null; // no row, nowhere to keep a recipe
@@ -1429,16 +1427,16 @@ function setAsking(on, dish, texts = WAITING) {
 }
 
 let asking = 0; // the latest ask or list owns the home screen; an older reply that lands late paints nothing
-// The field set by the app (again, examples, ideas): a dish, never read as a list, even with a comma.
+// The field set by the app (examples, ideas): a dish, never read as a list, even with a comma.
 let setByApp = '';
 function setDish(dish, quantity) { $('dish').value = setByApp = dish; $('qty').value = quantity; paintFridge(null); }
 
-async function ask(dish, quantity, fresh, rowId) {
+async function ask(dish, quantity) {
   const n = ++asking;
   $('ask-err').hidden = true;
   setAsking(true, dish);
   try {
-    const data = await api('/api/suggest', fresh ? { dish, quantity, fresh: true, id: rowId } : { dish, quantity });
+    const data = await api('/api/suggest', { dish, quantity });
     if (!data || !Array.isArray(data.steps)) throw new Error('La respuesta llegó incompleta. Probá de nuevo.');
     const { id, cached, favorite, note, recipe, recipe_src, ...plan } = data;
     const old = rows && id != null ? rows.find((r) => r.id === id) : null;
@@ -1510,13 +1508,6 @@ async function fridge(items) {
   }
   if (n === asking && !$('fridge').hidden) $('fridge').querySelector('button').focus();
 }
-
-$('again').addEventListener('click', () => {
-  const { dish, quantity, id } = current;
-  setDish(dish, quantity); // if it fails, the form comes back filled in
-  show('home');
-  ask(dish, quantity, true, id);
-});
 
 for (const b of document.querySelectorAll('[data-ex]')) {
   b.addEventListener('click', () => { setDish(b.dataset.ex, b.dataset.qty || ''); ask(b.dataset.ex, b.dataset.qty || ''); });

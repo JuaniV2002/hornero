@@ -2541,21 +2541,20 @@ function homeFlow({ saved = null } = {}) {
 test("phone: a late ideas reply never paints over a newer ask (one request counter), and the newer ask still ends the wait", async () => {
   const f = homeFlow();
   await f.submit("huevos, acelga");
-  f.g.current = { dish: "Pollo al horno", quantity: "", id: 1 };
-  f.$("again").fire("click");
+  f.ex.fire("click");
   assert.deepEqual(f.calls.map((c) => c.path), ["/api/ideas", "/api/suggest"]);
   f.calls[0].ok(f.ideas); await f.tick();
   assert.equal(f.$("fridge").hidden, true); // no options under the plan being asked
   assert.equal(f.$("wait").hidden, false); // the ask is still waiting
-  f.calls[1].ok(f.plan("Pollo al horno")); await f.tick();
+  f.calls[1].ok(f.plan("Pollo al horno con papas")); await f.tick();
   assert.equal(f.$("wait").hidden, true);
-  assert.deepEqual(f.opened, ["Pollo al horno"]);
+  assert.deepEqual(f.opened, ["Pollo al horno con papas"]);
 });
 
-test("phone: a dish set by the app ('again', a saved row) is retried as a dish even with a comma; tapping an option whose plan fails keeps the options", async () => {
+test("phone: a dish set by the app (an example, a saved row) is retried as a dish even with a comma; tapping an option whose plan fails keeps the options", async () => {
   const f = homeFlow({ saved: [{ id: 2, dish: "Pollo, papas y cebolla" }] });
-  f.g.current = { dish: "Tarta de jamón, queso", quantity: "", id: 1 };
-  f.$("again").fire("click");
+  f.ex.dataset.ex = "Tarta de jamón, queso";
+  f.ex.fire("click");
   f.last().no(new Error("Se cortó")); await f.tick();
   f.$("ask").fire("submit"); await f.tick();
   assert.equal(f.last().path, "/api/suggest");
@@ -2573,8 +2572,8 @@ test("phone: a dish set by the app ('again', a saved row) is retried as a dish e
   assert.equal(f.$("fridge").childElementCount, 2); // pick another without asking the model again
 });
 
-test("phone: a dish set by the app (example button, 'again') clears the old options at once, and the example asks directly", async () => {
-  for (const go of [(f) => f.ex.fire("click"), (f) => { f.g.current = { dish: "Lasaña", quantity: "", id: 1 }; f.$("again").fire("click"); }]) {
+test("phone: a dish set by the app (example button) clears the old options at once, and the example asks directly", async () => {
+  for (const go of [(f) => f.ex.fire("click")]) {
     const f = homeFlow();
     await f.submit("huevos, acelga");
     f.last().ok(f.ideas); await f.tick();
