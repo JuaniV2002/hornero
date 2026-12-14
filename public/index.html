@@ -2225,7 +2225,7 @@ function paintWhen(when, steps) {
 }
 const readyBody = (when, steps) => {
   const r = readyAt(when, steps);
-  if (r && r.late) { toast('No llega a tiempo: empieza ya.'); paintWhen(when, steps); } // the start passed while the hint sat there
+  if (!cook && r && r.late) { toast('No llega a tiempo: empieza ya.'); paintWhen(when, steps); } // the start passed while the hint sat there
   return r && !r.late ? { ready_by: r.ready } : {};
 };
 for (const w of ['cook-when', 'today-when']) $(w).querySelector('input').addEventListener('input', paintCookStart);
