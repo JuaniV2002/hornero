@@ -12,9 +12,9 @@ const low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 const stepMs = (c) => c.plan.steps[c.step].minutes * MIN;
 const reminderAt = (c, r) => c.ends_at - stepMs(c) + r.at_min * MIN; // the step's start moves with every pause
 
-// "HH:MM" in Argentina (fixed UTC-3), for the pushes.
+// "HH:MM" in Argentina (fixed UTC-3), for the pushes. Nearest minute: a phone's 21:00 can land a few ms before it.
 export const hhmm = (ms) =>
-  new Date(ms).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  new Date(Math.round(ms / 60_000) * 60_000).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 // The oven's first moment at `at`. Only step 1 preheats (3.2); without a preheat it waits for the food at once.
 const firstState = (plan, at) => {

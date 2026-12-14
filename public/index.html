@@ -1948,7 +1948,7 @@ let cookBack = 'home';    // view "Volver" returns to
 let nowDone = '';         // reminder card closed with "Hecho" on this phone
 const srvNow = () => Date.now() + skew;
 const lowFirst = (s) => s.charAt(0).toLowerCase() + s.slice(1);
-const hhmm = (ms) => { const d = new Date(ms - skew); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }; // a server moment on this phone's clock
+const hhmm = (ms) => { const d = new Date(Math.round((ms - skew) / MIN) * MIN); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }; // a server moment on this phone's clock
 const fmtH = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s < 3600 ? fmt(ms) : Math.floor(s / 3600) + ':' + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60); }; // a scheduled start, up to 24 h
 const fmt = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60); }; // minutes up to 300, no hours
 const rems = (s) => (Array.isArray(s.reminders) ? s.reminders : []);
@@ -2177,7 +2177,7 @@ $('cook-pause').addEventListener('click', () => cookAct('pause'));
 $('cook-cancel').addEventListener('click', async () => {
   if (!cook) return;
   if (cook.state === 'done') { if (await cookAct('cancel')) leaveCook(); return; }
-  if (!confirm('¿Cancelar la cocción? Se apagan los avisos, el horno no.')) return;
+  if (!confirm(cook.state === 'scheduled' ? '¿Cancelar la cocción programada? No te vamos a avisar.' : '¿Cancelar la cocción? Se apagan los avisos, el horno no.')) return;
   if (await cookAct('cancel')) { leaveCook(); toast('Cocción cancelada'); }
 });
 $('cook-now-ok').addEventListener('click', (e) => { nowDone = e.currentTarget.dataset.k; paintCook(); });
@@ -2188,7 +2188,11 @@ function cookBtns(btn, busy, busyText, steps, same, canStart, when, key) {
   const other = !!cook && !same;
   btn.hidden = !steps.length || !canStart || other;
   busy.hidden = !steps.length || !other;
-  if (other) busyText.textContent = 'Ya hay una cocción ' + (cook.state === 'scheduled' ? 'programada' : 'en marcha') + ': ' + cook.dish + '.';
+  if (other) {
+    const word = cook.state === 'scheduled' ? 'programada' : 'en marcha';
+    busyText.textContent = 'Ya hay una cocción ' + word + ': ' + cook.dish + '.';
+    busy.querySelector('button').textContent = 'Ver la cocción ' + word;
+  }
   if (when.dataset.k !== key) { when.dataset.k = key; when.querySelector('input').value = ''; } // another plan: start now again
   when.hidden = btn.hidden || !!cook;
   if (!when.hidden) paintWhen(when, steps);
@@ -2219,7 +2223,11 @@ function paintWhen(when, steps) {
   hint.hidden = !r;
   if (r) hint.textContent = r.late ? 'No llega a tiempo: empieza ya.' : (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(r.start) + '.';
 }
-const readyBody = (when, steps) => { const r = readyAt(when, steps); return r && !r.late ? { ready_by: r.ready } : {}; };
+const readyBody = (when, steps) => {
+  const r = readyAt(when, steps);
+  if (r && r.late) { toast('No llega a tiempo: empieza ya.'); paintWhen(when, steps); } // the start passed while the hint sat there
+  return r && !r.late ? { ready_by: r.ready } : {};
+};
 for (const w of ['cook-when', 'today-when']) $(w).querySelector('input').addEventListener('input', paintCookStart);
 
 async function startCooking(body, btn) {

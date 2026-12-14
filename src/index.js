@@ -1017,13 +1017,13 @@ async function startCook(request, env) {
   } else return fail(400, "Pedido inválido.");
   snap.plan = cookPlan(snap.plan);
   if (!snap.plan) return fail(400, "Este plan no lleva horno.");
-  if (ready_by !== undefined) snap.ready_by = ready_by;
+  if (ready_by !== undefined) snap.ready_by = Math.round(ready_by / 60_000) * 60_000; // the minute they picked: the phone's clock is a little off
   const { cook, busy } = await cookStub(env).start(snap);
   // The plan they cook is the one their next note is about: a note adjusts from it, not from the plan before it was adjusted.
   if (!busy && cooked) await env.DB.prepare("UPDATE history SET plan_base = NULL WHERE id = ? AND plan = ?").bind(id, cooked).run();
   // The same plan already cooking (a double tap, the other phone first) is no error: the phone opens its clock.
   const same = (snap.plan_id !== null && cook.plan_id === snap.plan_id) || (snap.day !== null && cook.day === snap.day);
-  return busy && !same ? cookJson(cook, 409, "Ya hay una cocción en marcha.") : cookJson(cook);
+  return busy && !same ? cookJson(cook, 409, cook.state === "scheduled" ? "Ya hay una cocción programada." : "Ya hay una cocción en marcha.") : cookJson(cook);
 }
 
 async function actCook(request, env) {

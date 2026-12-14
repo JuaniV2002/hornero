@@ -920,3 +920,49 @@ test("ready by routes: checked at the door, scheduled is the house's one cooking
   r = await call({ action: "cancel", step: 0 }, "/api/cook/act");
   assert.equal(r.cook, null);
 });
+
+test("ready by: an alarm hours late still leaves one 'Prendé el horno', times anchored at the start; pause/resume after it works", () => {
+  const c = begin({ ...snap(), ready_by: T0 + 5 * 60 * MIN }, T0);
+  const start = c.ends_at;
+  const r = advance(c, start + 3 * 60 * MIN);
+  assert.equal(r.pushes.filter((p) => p.title === "Prendé el horno").length, 1);
+  assert.equal(r.cook.state, "wait_food");
+  assert.equal(r.cook.since, start + 10 * MIN);
+  const p = apply(advance(c, start + 2 * MIN).cook, "pause", 0, start + 2 * MIN); // paused from preheat, left 8 min
+  assert.equal(p.state, "paused");
+  assert.equal(p.left_ms, 8 * MIN);
+  assert.equal(apply(p, "resume", 0, start + 20 * MIN).ends_at, start + 28 * MIN);
+});
+
+test("ready by: exactly now+24h is accepted by the route, one ms past is not", async () => {
+  const env = fakeEnv();
+  const id = addRow(env);
+  const real = Date.now;
+  Date.now = () => T0;
+  try {
+    const post = async (ready_by) => (await handle(req("/api/cook", { method: "POST", body: { id, ready_by } }), env)).status;
+    assert.equal(await post(T0 + 24 * 3_600_000 + 1), 400);
+    env.cook.clock.now = T0;
+    assert.equal(await post(T0 + 24 * 3_600_000), 200);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test("ready by: a phone's 21:00 that lands 200 ms early still says 21:00 (push, route, 409 word)", async () => {
+  const ready = T0 + 3 * 60 * MIN - 200; // 21:00 ART minus the phone's latency skew
+  const c = begin({ ...snap(), ready_by: ready }, T0);
+  assert.match(advance(c, c.ends_at).pushes[0].body, /Para comer a las 21:00\.$/);
+  const env = fakeEnv();
+  env.cook.clock.now = Date.now();
+  const call = async (body) => {
+    const res = await handle(req("/api/cook", { method: "POST", body }), env);
+    return { status: res.status, ...(await res.json()) };
+  };
+  const at = Math.ceil(Date.now() / MIN) * MIN + 120 * MIN; // a whole minute two hours ahead
+  const r = await call({ id: addRow(env), ready_by: at - 200 });
+  assert.equal(r.cook.ready_by, at);
+  const other = await call({ id: addRow(env, { ...twoSteps(), dish: "Pizza" }) });
+  assert.equal(other.status, 409);
+  assert.equal(other.error, "Ya hay una cocción programada.");
+});
