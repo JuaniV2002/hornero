@@ -453,3 +453,24 @@ test("daily push: a run stays under 50 requests and 50 queries at its worst, and
   }
   assert.deepEqual(last[0].filter((h) => last.every((l) => l.includes(h))), []); // nobody waits every day (by chance: 1 in 10^8)
 });
+
+test("daily push: the personal house goes first, however many others are due", async (t) => {
+  const sent = pushServices(t);
+  const env = await fakeEnv();
+  const { keys } = await phone("x");
+  const add = (house, n) => {
+    for (let i = 0; i < n; i++) env.db.prepare("INSERT INTO push_subs (house_id, endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, ?, 1, 0)").run(house, `https://web.push.apple.com/${house}-${i}`, keys.p256dh, keys.auth);
+  };
+  add(1, 10);
+  for (let h = 2; h < 42; h++) {
+    env.db.prepare("INSERT INTO houses (id, personal) VALUES (?, 0)").run(h);
+    add(h, 1);
+  }
+  for (const day of ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"]) {
+    for (const house of [0, 1]) env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (?, ?, ?, 0)").run(house, day, json(dayData("Fainá")));
+    sent.length = 0;
+    await dailyPush(Date.parse(`${day}T12:00:00Z`), env);
+    assert.equal(sent.filter((u) => /\/1-\d$/.test(u)).length, 10, day);
+    assert.ok(sent.length > 10); // the others take the rest of the run
+  }
+});

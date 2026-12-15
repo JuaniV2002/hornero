@@ -950,11 +950,12 @@ export async function dailyPush(scheduledTime, env) {
   if (hour > 21) return;
   const day = dayOf(scheduledTime);
   // The houses due: their hour came, their idea is made (none yet: a later hour may have one) and not sent, and a phone to send it
-  // to. In no fixed order, so the ones left for a later hour are not always the same.
+  // to. The personal house goes first, so the others can't delay it. They go in no fixed order, so the ones left for a later hour
+  // are not always the same.
   const { results } = await env.DB.prepare(
     "SELECT h.id, i.data, COUNT(*) AS phones FROM houses h JOIN push_subs p ON p.house_id = h.id AND p.daily = 1 JOIN house_daily i ON i.house_id = CASE WHEN h.personal = 1 THEN h.id ELSE ? END AND i.day = ? AND i.data IS NOT NULL " +
       "LEFT JOIN house_daily own ON own.house_id = h.id AND own.day = i.day LEFT JOIN house_settings s ON s.house_id = h.id AND s.name = 'daily_hour' " +
-      "WHERE own.pushed_at IS NULL AND COALESCE(CAST(s.value AS INTEGER), ?) <= ? GROUP BY h.id ORDER BY random() LIMIT ?"
+      "WHERE own.pushed_at IS NULL AND COALESCE(CAST(s.value AS INTEGER), ?) <= ? GROUP BY h.id ORDER BY h.personal DESC, random() LIMIT ?"
   ).bind(SHARED, day, DAILY_HOUR, hour, PUSH_BUDGET / pushCost(1)).all();
   // One that does not fit is not marked: it stays due.
   let left = PUSH_BUDGET;
