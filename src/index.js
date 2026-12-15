@@ -1,7 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { pushAll, vapidJwk, publicKey, unb64u } from "./push.js";
 import { ACTIONS } from "./cook.js";
-import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, NO_COOKIE } from "./login.js";
+import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, network, NO_COOKIE } from "./login.js";
+import { buyPack, paidId, settlePayment, settleHouse } from "./pay.js";
 import { ovenOf, TIME_MAX, cleanPlan, stepReminders, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, MEMORY_PROMPT, MEMORY_SCHEMA, IDEAS_SCHEMA } from "./oven.js";
 
 const json = (data, status = 200) => Response.json(data, { status });
@@ -205,8 +206,10 @@ const memAsk = (oven, lines) =>
    Every call counts for the day, failed or not: that is what bounds the spend. */
 const CALLS_A_DAY = 30; // a dish takes 5 (plan 1, recipe with search 4), ideas, notes and photos 1 each: above a day of cooking
 const TOO_MANY_TODAY = "Llegaste al máximo de pedidos por hoy. Mañana podés seguir.";
-// All the accounts together: the most a day can cost, however many sign up. The household neither counts here nor is refused.
-// shortcut: whoever paid is refused with the rest, and each call adds up every account; revisit when the packs are sold.
+// All the free accounts together: the most a day can cost, however many sign up. The household neither counts here nor is refused,
+// and neither does whoever paid a pack (migration 0014), for good: while recipes are left would refuse the text of the last one paid.
+// So a day costs at most this plus CALLS_A_DAY per payer.
+// shortcut: each call adds up every account; keep a count per day when they are thousands.
 const ALL_CALLS_A_DAY = 200; // 40 dishes
 const ALL_BUSY = "Hoy Hornero recibió demasiados pedidos. Mañana podés seguir.";
 const NO_RECIPES = "Ya usaste todas tus recetas. Las que ya tenés siguen en tu Cuaderno.";
@@ -214,7 +217,7 @@ const NO_RECIPES = "Ya usaste todas tus recetas. Las que ya tenés siguen en tu 
 async function refuseCall(env, house, n = 1) {
   const day = dayOf(Date.now());
   const took = await env.DB.prepare(
-    "UPDATE houses SET calls = CASE WHEN calls_day = ?1 THEN calls + ?4 ELSE ?4 END, calls_day = ?1 WHERE id = ?2 AND (personal = 1 OR ((calls_day IS NOT ?1 OR calls < ?3) AND (SELECT COALESCE(SUM(calls), 0) FROM houses WHERE personal = 0 AND calls_day = ?1) < ?5)) RETURNING id"
+    "UPDATE houses SET calls = CASE WHEN calls_day = ?1 THEN calls + ?4 ELSE ?4 END, calls_day = ?1 WHERE id = ?2 AND (personal = 1 OR ((calls_day IS NOT ?1 OR calls < ?3) AND (packs > 0 OR (SELECT COALESCE(SUM(calls), 0) FROM houses WHERE personal = 0 AND packs = 0 AND calls_day = ?1) < ?5))) RETURNING id"
   )
     .bind(day, house, CALLS_A_DAY, n, ALL_CALLS_A_DAY)
     .first();
@@ -1222,15 +1225,42 @@ async function signIn(request, env, pathname, ip) {
 }
 const TOO_MANY_CODES = "Demasiados intentos. Probá de nuevo más tarde.";
 
+// ---- packs of recipes (src/pay.js) ----
+
+// Null for the household, whose recipes are not counted.
+const recipesLeft = async (env, house) => (await env.DB.prepare("SELECT recipes_left FROM houses WHERE id = ? AND personal = 0").bind(house).first())?.recipes_left ?? null;
+const PAY_ERR = "No pudimos conectar con Mercado Pago. Probá de nuevo en un rato.";
+
+// POST /api/pack (where to pay) and /api/pack/check (looks for payments whose notification never came).
+async function pack(env, house, check) {
+  if ((await recipesLeft(env, house)) === null) return fail(403, "En esta casa las recetas no tienen límite: no hace falta comprar.");
+  if (!(await allowed(env.MODEL_LIMIT, `pack:${house}`))) return fail(429, TOO_MANY); // its own key, like the test push
+  if (check) return (await settleHouse(env, house)) ? json({ recipes_left: await recipesLeft(env, house) }) : fail(502, PAY_ERR);
+  const url = await buyPack(env, house);
+  return url ? json({ url }) : fail(502, PAY_ERR);
+}
+
+// POST /api/pack/paid: Mercado Pago's notifications and the page on return, with no session. Only a hint of which order to ask
+// about, so it needs no proof of who sends it, and the answer tells nothing about the order. 502: Mercado Pago sends it again.
+async function packPaid(request, env) {
+  const body = await readBody(request, 10_000); // a Response when it has none or is not JSON: the query may be enough
+  const id = paidId(request.url, body instanceof Response ? null : body);
+  if (!id) return json({});
+  // All of them together too: anyone can send these, from many networks, and each one is a question to Mercado Pago.
+  if (!(await allowed(env.GATE_LIMIT, "pack:paid"))) return fail(429, TOO_MANY);
+  return json({}, (await settlePayment(env, id)) ? 200 : 502);
+}
+
 export async function handle(request, env, makeClient = makeAnthropic, ctx) {
   try {
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith("/api/")) return fail(404, "No encontrado.");
     // Counted before the compare, so a right guess waits too; per address, sized above a house's normal use.
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    if (!(await allowed(env.GATE_LIMIT, ip))) return fail(429, TOO_MANY);
+    if (!(await allowed(env.GATE_LIMIT, network(ip)))) return fail(429, TOO_MANY);
     // `return await` so a rejected handler lands in the catch below.
     if (request.method === "POST" && /^\/api\/(login|login\/verify|logout)$/.test(pathname)) return await signIn(request, env, pathname, ip);
+    if (request.method === "POST" && pathname === "/api/pack/paid") return await packPaid(request, env);
     const who = await houseOf(request, env);
     if (who instanceof Response) return who;
     const res = await route(request, env, pathname, who, makeClient, ctx);
@@ -1243,7 +1273,8 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
 
 async function route(request, env, pathname, { house, email }, makeClient, ctx) {
   const { method } = request;
-  if (pathname === "/api/me" && method === "GET") return json({ email, house });
+  if (pathname === "/api/me" && method === "GET") return json({ email, house, recipes_left: email && (await recipesLeft(env, house)) }); // the household's code reads no table
+  if ((pathname === "/api/pack" || pathname === "/api/pack/check") && method === "POST") return await pack(env, house, pathname === "/api/pack/check");
   const model =
     method === "POST" && (pathname === "/api/suggest" || pathname === "/api/ideas" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
   if (model && !(await allowed(env.MODEL_LIMIT, `model:${house}`))) return fail(429, TOO_MANY); // one key per house: its phones share one allowance

@@ -665,6 +665,339 @@ test("cap: all the accounts together have a daily limit too; the household neith
   assert.equal((await a(...ask("Flan"), model(plan("Flan")).make)).status, 200);
 });
 
+// ---- packs of recipes with Mercado Pago (migration 0014, src/pay.js) ----
+
+const PAID = { id: "ORD901", status: "processed", status_detail: "accredited", external_reference: "house-2", total_paid_amount: "5000.00", currency: "ARS", user_id: "777", created_date: "2026-12-10T14:00:00.123456789Z" };
+// As the sandbox answers for one nobody paid: without status_detail or total_paid_amount.
+const UNPAID = { id: "ORD900", status: "created", external_reference: "house-2", total_amount: "5000.00", currency: "ARS", user_id: "777", created_date: "2026-12-10T14:00:00.123456789Z" };
+// Mercado Pago with these orders (the test changes them as it goes). `reply` answers instead when given.
+async function shop(t, ...orders) {
+  t.mock.method(console, "error", () => {});
+  const { env, a, b } = await twoHouses();
+  Object.assign(env, { MP_ACCESS_TOKEN: "secret-token", MP_USER_ID: "777" });
+  const mp = { orders, asked: [], reply: null };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    mp.asked.push({ url, init });
+    if (mp.reply) return mp.reply(url, init);
+    if (init.method === "POST") return Response.json({ ...UNPAID, checkout_url: CHECKOUT }, { status: 201 });
+    if (url.includes("/v1/orders?")) {
+      const q = new URL(url).searchParams;
+      return Response.json({ data: mp.orders.filter((o) => !q.has("status") || o.status === q.get("status")).slice(0, q.get("page_size") ?? 20), paging: {} });
+    }
+    const o = mp.orders.find((o) => o.id === url.split("/v1/orders/")[1]);
+    return o ? Response.json(o) : Response.json({ errors: [{ code: "order_not_found" }] }, { status: 404 });
+  });
+  const notify = async (path = "", body = undefined) => {
+    const res = await handle(new Request(`http://x/api/pack/paid${path}`, { method: "POST", body: body && json(body) }), env, () => assert.fail("no model call expected"));
+    return [res.status, await res.json()];
+  };
+  const paid = (id = "ORD901") => notify("", { action: "order.processed", type: "order", data: { id } });
+  const has = (house = 2) => Object.values(env.db.prepare("SELECT recipes_left, packs FROM houses WHERE id = ?").get(house));
+  const rows = () => env.db.prepare("SELECT COUNT(*) AS n FROM payments").get().n;
+  return { env, a, b, mp, notify, paid, has, rows };
+}
+const CHECKOUT = "https://www.mercadopago.com.ar/checkout/v1/redirect?order_id=ORD900&pref_id=777-1";
+const OK = [200, {}], RETRY = [502, {}];
+
+test("pack: buying makes an order for the house, with no email in it and its own key each time", async (t) => {
+  const { env, b, mp } = await shop(t);
+  assert.deepEqual(await b("POST", "/api/pack", { house: 1, price: 1 }), { status: 200, body: { url: CHECKOUT } });
+  const [{ url, init }] = mp.asked;
+  assert.deepEqual([init.method, url], ["POST", "https://api.mercadopago.com/v1/orders"]);
+  assert.deepEqual([init.headers.Authorization, init.headers["Content-Type"]], ["Bearer secret-token", "application/json"]);
+  assert.ok(init.signal instanceof AbortSignal);
+  const back = "https://mihornero.com/?pago=1";
+  assert.deepEqual(JSON.parse(init.body), {
+    type: "online", processing_mode: "manual", capture_mode: "automatic_async", total_amount: "5000.00", external_reference: "house-2", expiration_time: "P1D",
+    items: [{ title: "50 recetas de Hornero", quantity: 1, unit_price: "5000.00", external_code: "pack-50" }],
+    config: { online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
+  });
+  await b("POST", "/api/pack");
+  const keys = mp.asked.map(({ init }) => init.headers["X-Idempotency-Key"]);
+  assert.match(keys[0], /^[0-9a-f-]{36}$/);
+  assert.notEqual(keys[0], keys[1]);
+  for (const reply of [() => Response.json({}), () => Response.json({ checkout_url: "javascript:alert(1)" }), () => new Response("", { status: 500 })]) {
+    mp.reply = reply;
+    assert.equal((await b("POST", "/api/pack")).status, 502);
+  }
+});
+
+test("pack: only an account signed in on our own page can buy or check", async (t) => {
+  const { env, a, mp } = await shop(t, PAID);
+  for (const path of ["/api/pack", "/api/pack/check"]) {
+    assert.equal((await a("POST", path)).status, 403);
+    const send = (headers) => handle(new Request(`http://x${path}`, { method: "POST", headers }), env).then((r) => r.status);
+    assert.equal(await send({}), 401);
+    assert.equal(await send({ Cookie: `__Host-hornero=${signedIn(env, 2)}`, Origin: "http://evil" }), 403);
+  }
+  assert.equal(mp.asked.length, 0);
+});
+
+test("pack: without the token or the seller's id buying says so, and the rest works", async (t) => {
+  const { env, b, mp, paid } = await shop(t, PAID);
+  for (const name of ["MP_USER_ID", "MP_ACCESS_TOKEN"]) {
+    const value = env[name];
+    delete env[name];
+    for (const path of ["/api/pack", "/api/pack/check"]) {
+      const no = await b("POST", path);
+      assert.equal(no.status, 502);
+      assert.match(no.body.error, /Mercado Pago/);
+    }
+    assert.deepEqual(await paid(), RETRY);
+    env[name] = value;
+  }
+  assert.equal(mp.asked.length, 0);
+  assert.equal((await b(...ask("Pan"), model(anyPlan("Pan")).make)).status, 200);
+  assert.equal((await b("GET", "/api/me")).body.recipes_left, 1);
+});
+
+test("pack: an order credits once, in each shape of notification and however many times", async (t) => {
+  const shapes = [["?data.id=ORD901&type=order"], ["", { type: "order", data: { id: "ORD901" } }], ["?data.id=ORD901&type=order", { action: "order.processed", type: "order", data: { id: "ORD901", status: "refunded" }, live_mode: false }]];
+  for (const first of shapes) {
+    const { b, mp, notify, paid, has, rows } = await shop(t, PAID);
+    for (const s of [first, ...shapes]) {
+      assert.deepEqual(await notify(...s), OK);
+      assert.deepEqual([has(), rows()], [[52, 1], 1], json(s));
+    }
+    assert.ok(mp.asked.every(({ url, init }) => url === "https://api.mercadopago.com/v1/orders/ORD901" && init.method === "GET" && !init.headers["X-Idempotency-Key"]));
+    assert.deepEqual((await b("POST", "/api/pack/check")).body, { recipes_left: 52 });
+    mp.orders.push({ ...PAID, id: "ORD902" }); // bought again
+    await paid();
+    await paid("ORD902");
+    assert.deepEqual(has(), [102, 2]);
+    t.mock.restoreAll();
+  }
+});
+
+test("pack: simultaneous notifications credit once", async (t) => {
+  const { b, paid, has } = await shop(t, PAID);
+  await Promise.all([paid(), paid(), paid(), b("POST", "/api/pack/check")]);
+  assert.deepEqual(has(), [52, 1]);
+});
+
+test("pack: what is not an order is answered without asking Mercado Pago", async (t) => {
+  const { notify, mp, has } = await shop(t, PAID);
+  const order = (id) => ["", { type: "order", data: { id } }];
+  for (const s of [[], ["?id=ORD901&topic=order"], ["?data.id=ORD901"], ["?data.id=901&type=payment"], ["", { type: "topic_chargebacks_wh", data: { id: 901 } }], ["", { type: "order" }], order(901), order(["ORD901"]), order("ORD901/../ORD902"), order("ORD901?x"), order(""), order("O".repeat(65)), ["", { type: "order", data: { id: "ORD901" }, x: "x".repeat(10_000) }]]) assert.deepEqual(await notify(...s), OK, json(s).slice(0, 80));
+  assert.equal(mp.asked.length, 0);
+  assert.deepEqual(has(), [2, 0]);
+});
+
+test("pack: a notification with no body, a body that is not JSON or not an object, a huge one or a wrong method is never an error, and the query alone is enough", async (t) => {
+  const { env, mp, has, paid } = await shop(t, PAID);
+  const raw = async (query, body, extra = {}) => {
+    const res = await handle(new Request(`http://x/api/pack/paid${query}`, { method: "POST", body, ...extra }), env, () => assert.fail("no model call expected"));
+    return [res.status, await res.json()];
+  };
+  const hint = "?data.id=ORD901&type=order";
+  // Nothing readable and no query: nothing to ask.
+  for (const body of [undefined, "", "{", "not json", "[]", "null", "7", '"order"', JSON.stringify({ type: "order", data: "ORD901" }), JSON.stringify({ type: ["order"], data: { id: "ORD901" } })]) assert.deepEqual(await raw("", body), OK, String(body));
+  assert.deepEqual(await raw(`?data.id=${"A".repeat(65)}&type=order`), OK); // a huge id
+  assert.deepEqual(await raw(`?data.id=${"A".repeat(100_000)}&type=order`), OK);
+  assert.deepEqual(await raw("?data.id=&type=order"), OK);
+  assert.equal(mp.asked.length, 0);
+  assert.deepEqual(has(), [2, 0]);
+  // The query is enough when the body is empty, broken, too big or declared too big.
+  for (const body of [undefined, "{", "[]", JSON.stringify({ x: "x".repeat(20_000) })]) {
+    assert.deepEqual(await raw(hint, body), OK, String(body).slice(0, 20));
+    assert.deepEqual(has(), [52, 1]);
+  }
+  assert.deepEqual(await raw(hint, "{}", { headers: { "Content-Length": "999999" } }), OK);
+  assert.equal(mp.asked.length, 4 + 1);
+  // GET is not a notification: it needs a session like any other route.
+  const get = await handle(new Request(`http://x/api/pack/paid${hint}`), env);
+  assert.deepEqual([get.status, mp.asked.length], [401, 5]);
+});
+
+test("pack: only a real, whole order of an account, paid to us, is credited", async (t) => {
+  const { env, mp, b, paid, has, rows } = await shop(t);
+  const bad = [
+    { user_id: "778" }, { user_id: undefined }, { currency: "USD" }, { currency: undefined },
+    { total_paid_amount: "4999.99" }, { total_paid_amount: null }, { total_paid_amount: "x" }, { total_paid_amount: undefined, total_amount: "5000.00" },
+    ...["house-1", "house-0", "house-99", "house-", "house-2 ", "xhouse-2", "house-2\n", "house--2", "house-2.5", "2", "", null, undefined, `house-${"9".repeat(16)}`].map((external_reference) => ({ external_reference })),
+    ...["created", "processing", "action_required", "failed", "canceled", "expired", "approved", undefined].map((status) => ({ status })),
+    ...["partially_refunded", "in_process", undefined].map((status_detail) => ({ status_detail })),
+  ];
+  bad.push({ ...UNPAID, status_detail: undefined, total_paid_amount: undefined, id: PAID.id });
+  const before = [has(1), has(2)];
+  for (const wrong of bad) {
+    mp.orders = [{ ...PAID, ...wrong }];
+    assert.deepEqual(await paid(), OK);
+    assert.deepEqual((await b("POST", "/api/pack/check", PAID)).body, { recipes_left: 2 }); // nor do the caller's own words
+    assert.deepEqual([has(1), has(2), rows()], [...before, 0], json(wrong));
+  }
+  // Test orders count only where MP_TEST says so.
+  mp.orders = [{ ...PAID, id: "ORDTST901" }];
+  for (const [value, then] of [[undefined, [2, 0]], ["0", [2, 0]], ["1", [52, 1]]]) {
+    env.MP_TEST = value;
+    assert.deepEqual(await paid("ORDTST901"), OK);
+    assert.deepEqual(has(), then, value);
+  }
+});
+
+test("pack: a paid order that is not credited logs why, by name only, and an unpaid one logs nothing", async (t) => {
+  const { env, mp, paid, has } = await shop(t);
+  const logged = async (order) => {
+    console.error.mock.resetCalls();
+    mp.orders = [order];
+    assert.deepEqual(await paid(order.id), OK);
+    return console.error.mock.calls.map((c) => c.arguments);
+  };
+  for (const [wrong, name] of [[{ user_id: "778" }, "seller"], [{ id: "ORDTST901" }, "test order"], [{ status_detail: "partially_refunded" }, "status_detail"], [{ currency: "USD" }, "currency"], [{ total_paid_amount: "1.00" }, "amount"], [{ external_reference: "x" }, "reference"]])
+    assert.deepEqual(await logged({ ...PAID, ...wrong }), [["order not credited:", name]]);
+  assert.deepEqual(await logged(UNPAID), []);
+  assert.deepEqual(has(), [2, 0]);
+  env.MP_USER_ID = 777; // a number in the settings is the same seller
+  assert.deepEqual(await logged(PAID), []);
+  assert.deepEqual(has(), [52, 1]);
+});
+
+test("pack: a refund or chargeback takes back once, and nothing credits that order again", async (t) => {
+  for (const status of ["refunded", "charged_back"]) {
+    const { env, mp, paid, has } = await shop(t, PAID);
+    const tell = async (order, then) => {
+      mp.orders = [order];
+      for (const res of [...(await Promise.all([paid(order.id), paid(order.id)])), await paid(order.id)]) assert.deepEqual(res, OK, json(order)); // repeated: never an error, or it would be sent for days
+      assert.deepEqual(has(), then, json(order));
+    };
+    await tell(PAID, [52, 1]);
+    await tell({ ...PAID, status_detail: "partially_refunded" }, [52, 1]);
+    await tell({ ...PAID, status, user_id: "778" }, [52, 1]); // another seller's
+    await tell({ ...PAID, status, status_detail: "settled" }, [2, 0]);
+    await tell(PAID, [2, 0]);
+
+    // Spent ones are not owed.
+    await tell({ ...PAID, id: "ORD902" }, [52, 1]);
+    set(env, 2, 10);
+    await tell({ ...PAID, id: "ORD902", status }, [0, 0]);
+    t.mock.restoreAll();
+  }
+});
+
+test("pack: an order given back before it was credited takes nothing, and is never credited", async (t) => {
+  const { mp, paid, has } = await shop(t, { ...PAID, status: "refunded" });
+  // One request reads it paid and is held there; meanwhile the refund comes in and is done.
+  let open;
+  const held = new Promise((res) => (open = res));
+  mp.reply = async () => (mp.reply = null, await held, Response.json(PAID));
+  const late = paid();
+  while (!mp.asked.length) await new Promise(setImmediate);
+  assert.deepEqual(await paid(), OK);
+  assert.deepEqual(has(), [2, 0]);
+  open();
+  assert.deepEqual(await late, OK);
+  assert.deepEqual(has(), [2, 0]);
+});
+
+test("pack: Mercado Pago down, slow, unreadable or without that order is tried again", async (t) => {
+  const { b, mp, paid, has } = await shop(t, PAID);
+  const slow = () => { throw new DOMException("late", "TimeoutError"); };
+  const replies = [500, 503, 429, 401].map((status) => () => Response.json({}, { status }));
+  for (const reply of [...replies, slow, () => new Response("<html>"), () => Response.json(null), () => Response.json({}), () => Response.json({ ...PAID, id: "ORD902" }), () => Response.json({ ...PAID, id: "ord901" })]) {
+    mp.reply = reply;
+    assert.deepEqual(await paid(), RETRY, String(reply));
+    assert.equal((await b("POST", "/api/pack/check")).status, 502, String(reply));
+  }
+  mp.reply = null;
+  assert.deepEqual(await paid("ORD12345"), RETRY); // 404
+  assert.deepEqual(has(), [2, 0]);
+  assert.deepEqual(await paid(), OK); // the retry
+  assert.deepEqual(has(), [52, 1]);
+  assert.ok(mp.asked.every(({ url, init }) => init.signal instanceof AbortSignal && !url.includes("token")));
+  assert.doesNotMatch(json(console.error.mock.calls.map((c) => c.arguments)), /secret-token|901|777|house-/);
+});
+
+test("pack: checking finds an order whose notification never came", async (t) => {
+  clock(t);
+  const { b, mp, has } = await shop(t, PAID, { ...PAID, id: 7 }, { ...UNPAID, id: "ORD902" }, { ...PAID, id: "ORD903" });
+  assert.deepEqual(await b("POST", "/api/pack/check"), { status: 200, body: { recipes_left: 102 } });
+  assert.deepEqual(has(), [102, 2]);
+  const window = { external_reference: "house-2", begin_date: "2026-11-11T15:00:00.000Z", end_date: "2026-12-10T15:00:00.000Z", page_size: "50" };
+  assert.deepEqual(mp.asked.map(({ url }) => new URL(url)).map((u) => [u.pathname, Object.fromEntries(u.searchParams)]), ["processed", "refunded", "charged_back"].map((status) => ["/v1/orders", { ...window, status }]));
+  mp.orders = [{ ...PAID, status: "refunded" }, { ...PAID, id: "ORD903", status: "charged_back" }];
+  assert.deepEqual((await b("POST", "/api/pack/check")).body, { recipes_left: 2 });
+});
+
+test("pack: checking acts on the 15 newest orders that were paid or given back, however many were left unpaid", async (t) => {
+  const at = (i) => ({ id: `ORD${i}`, created_date: new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString() });
+  const done = Array.from({ length: 17 }, (_, i) => ({ ...PAID, ...at(i), status: ["processed", "refunded", "charged_back"][i % 3] })); // oldest first, as they must not be taken
+  const taps = Array.from({ length: 60 }, (_, i) => ({ ...UNPAID, ...at(100 + i) }));
+  const { env, b } = await shop(t, ...taps, ...done);
+  await b("POST", "/api/pack/check");
+  const ids = env.db.prepare("SELECT id FROM payments").all().map((p) => p.id);
+  assert.deepEqual(ids.sort(), done.slice(2).map((o) => o.id).sort());
+});
+
+test("pack: checking says so when any of its searches fails, and credits nothing", async (t) => {
+  const { b, mp, has } = await shop(t, PAID);
+  for (const status of ["processed", "refunded", "charged_back"]) {
+    mp.reply = (url) => (url.endsWith(`&status=${status}`) ? Response.json({}, { status: 500 }) : Response.json({ data: url.endsWith("&status=processed") ? [PAID] : [], paging: {} }));
+    assert.equal((await b("POST", "/api/pack/check")).status, 502, status);
+    assert.deepEqual(has(), [2, 0]);
+  }
+});
+
+test("pack: checking counts each order once, and only under the status it was searched by", async (t) => {
+  const { env, b, mp } = await shop(t);
+  const paid = Array.from({ length: 15 }, (_, i) => ({ ...PAID, id: `ORD${i}`, created_date: new Date(Date.UTC(2026, 11, 1) + i * 60_000).toISOString() }));
+  const newer = { ...PAID, id: "ORD99" };
+  const found = { processed: [...paid, ...paid, { ...newer, status: "created" }, { ...newer, status: "refunded" }], refunded: [{ ...paid[14], status: "refunded" }], charged_back: [newer] };
+  mp.reply = (url) => Response.json({ data: found[new URL(url).searchParams.get("status")], paging: {} });
+  assert.deepEqual((await b("POST", "/api/pack/check")).body, { recipes_left: 2 + 14 * 50 }); // the one refunded between two searches is not credited
+  assert.deepEqual(env.db.prepare("SELECT id FROM payments").all().map((p) => p.id).sort(), paid.map((o) => o.id).sort());
+});
+
+test("pack: notifications from many networks together have a limit, which no other route shares", async (t) => {
+  const { env, b, mp } = await shop(t, PAID);
+  const seen = {};
+  env.GATE_LIMIT = { limit: async ({ key }) => ({ success: (seen[key] = (seen[key] ?? 0) + 1) <= 3 }) };
+  const from = async (i, type = "order") => (await handle(new Request(`http://x/api/pack/paid?type=${type}&data.id=ORD901`, { method: "POST", headers: { "CF-Connecting-IP": `10.0.0.${i}` } }), env)).status;
+  const got = [];
+  for (let i = 0; i < 6; i++) got.push(await from(i));
+  assert.deepEqual(got, [200, 200, 200, 429, 429, 429]);
+  assert.equal(mp.asked.length, 3);
+  assert.equal(await from(7, "payment"), 200); // asks nothing, so it is not counted
+  assert.equal((await b("GET", "/api/history")).status, 200);
+});
+
+test("pack: notifications and purchases have their limits", async (t) => {
+  const { env, b, mp, paid } = await shop(t, PAID);
+  const keys = [];
+  env.MODEL_LIMIT = { limit: async ({ key }) => (keys.push(key), { success: false }) };
+  for (const path of ["/api/pack", "/api/pack/check"]) assert.equal((await b("POST", path)).status, 429);
+  assert.deepEqual(keys, ["pack:2", "pack:2"]);
+  env.GATE_LIMIT = { limit: async () => ({ success: false }) };
+  assert.equal((await paid())[0], 429);
+  assert.equal(mp.asked.length, 0);
+});
+
+test("pack: who paid is neither refused by the accounts' daily limit nor counts in it, and keeps the 30 a day", async (t) => {
+  clock(t);
+  const { env, mp, b, paid } = await shop(t, PAID);
+  const c = as(env, 3);
+  env.db.prepare("INSERT INTO houses (id, personal, calls_day, calls) VALUES (3, 0, ?, 0), (4, 0, ?, 200)").run(DAY, DAY);
+  const status = async (who, dish) => (await who(...ask(dish), model(anyPlan(dish)).make)).status;
+  assert.deepEqual([await status(b, "Pan"), await status(c, "Pan")], [429, 429]);
+  await paid();
+  assert.deepEqual([await status(b, "Pan"), await status(c, "Pan")], [200, 429]);
+  set(env, 2, 0); // the last recipe is spent: its text can still be asked
+  const { id } = env.db.prepare("SELECT id FROM history WHERE house_id = 2").get();
+  assert.equal((await b("POST", `/api/history/${id}/recipe`, undefined, model(recipe("harina")).make)).status, 200);
+
+  set(env, 2, 9, CALLS_A_DAY);
+  const no = await b(...ask("Flan"));
+  assert.deepEqual([no.status, /^Llegaste al máximo/.test(no.body.error)], [429, true]);
+  set(env, 4, 2, 170);
+  assert.equal(await status(c, "Pan"), 200); // 170 in all: the payer's 30 are not there
+  assert.equal(usage(env, 3).calls, 1);
+
+  mp.orders = [{ ...PAID, status: "refunded" }]; // given back: a free account again
+  await paid();
+  set(env, 4, 2, 200);
+  set(env, 2, 2);
+  assert.equal(await status(b, "Flan"), 429);
+});
+
 // ---- which oven a house's plans are for ----
 
 // What each route that asks the model sends for a house: system prompt, schema and question. `made` is the plan it answers.

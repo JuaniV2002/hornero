@@ -106,7 +106,7 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 #v-gate{padding-top:8vh;text-align:center}
 #v-gate img{width:104px;height:104px}
 #v-gate .title{margin:18px 0 6px}
-#v-gate form{margin-top:22px;text-align:left}
+#v-gate form,#pago-back{margin-top:22px;text-align:left}
 #v-gate .field{margin:6px 0 14px;scroll-margin:96px 0 76px} /* scrolled into view over the keyboard, its button comes along */
 #v-gate .otp{padding-left:calc(13px + .32em);font:700 28px/1.2 var(--f-display);letter-spacing:.32em;text-align:center}
 @media (max-height:560px){
@@ -376,6 +376,11 @@ li:last-child>.row{border-bottom:0}
 .sheet .btn-main{margin-top:18px}
 .sheet .btn+.btn{margin-top:10px}
 .sheet .quiet{margin-top:6px}
+/* Pack of recipes: the one line of a ticket, in the sheet that sells it and under the Cuaderno of an account */
+.price{flex:none;font:700 24px/1 var(--f-display)}
+#pack .sub{margin-top:12px}
+#acct{margin-top:16px}
+#acct .btn{flex:none;min-height:44px;padding:0 14px}
 @keyframes up{from{transform:translateY(28px);opacity:0}}
 /* A dish opened from the Cuaderno: a copy of the page peels off from the bottom-right corner over it (peel()); back fades */
 #v-book.fade{animation:heat .2s ease-out}
@@ -495,6 +500,11 @@ li:last-child>.row{border-bottom:0}
         <p class="err" id="house-err" role="alert" hidden></p>
       </form>
       <button class="quiet" type="button" data-to="mail">Entrar con mi email</button>
+    </div>
+    <div data-step="pago" hidden>
+      <h1 class="title" tabindex="-1" id="pago-title"></h1>
+      <p class="sub" id="pago-sub"></p>
+      <button class="btn btn-main btn-wide" type="button" id="pago-back" hidden>Volver a Hornero</button>
     </div>
   </section>
 
@@ -648,6 +658,10 @@ li:last-child>.row{border-bottom:0}
       </div>
     </div>
     <div class="pad book" id="book"></div>
+    <div class="ficha opts" id="acct" hidden>
+      <div class="opt"><span><span id="acct-left"></span><small>Cada plato nuevo usa una.</small></span>
+        <button class="btn" type="button" id="pack-open">Sumar 50</button></div>
+    </div>
     <button class="quiet" type="button" id="mem-open">Memoria de la cocina</button>
     <button class="quiet" type="button" id="ins-open" hidden>Instalar Hornero</button>
     <button class="quiet" type="button" id="out" hidden>Cerrar sesión de <span id="out-mail"></span></button>
@@ -735,6 +749,17 @@ li:last-child>.row{border-bottom:0}
   <button class="quiet" type="button" id="ins-no" data-close hidden>Ahora no</button>
 </dialog>
 
+<dialog class="sheet" id="pack" aria-labelledby="pack-title">
+  <h2 id="pack-title" tabindex="-1"></h2>
+  <div class="ficha opts">
+    <div class="opt"><span>50 recetas<small>Un solo pago. No vencen.</small></span><b class="price">$&nbsp;5.000</b></div>
+  </div>
+  <p class="sub">Lo que ya está en tu Cuaderno sigue siendo tuyo, compres o no.</p>
+  <button class="btn btn-main btn-wide" type="button" id="pack-go">Pagar con Mercado Pago</button>
+  <p class="err" id="pack-err" role="alert" hidden></p>
+  <button class="quiet" type="button" data-close>Ahora no</button>
+</dialog>
+
 <dialog class="sheet" id="avisos" aria-labelledby="av-title">
   <h2 id="av-title" tabindex="-1"></h2>
   <div id="av-install" hidden>
@@ -815,7 +840,8 @@ li:last-child>.row{border-bottom:0}
    POST /api/login {email}             -> 200 {} for any valid email; 400, 429 or 502 with {error}.
    POST /api/login/verify {email, code} -> 200 {} and the session cookie (HttpOnly); 400 (wrong or expired) or 429 with {error}.
    POST /api/logout                    -> 200 {}.
-   GET  /api/me                        -> {email | null, house}; 401 when signed out. Never asked for by a phone with a house code.
+   GET  /api/me                        -> {email | null, house, recipes_left}; 401 when signed out. Never asked for by a phone with a house code.
+                                          recipes_left: the recipes an account has left; null for the household.
    POST /api/suggest {dish, quantity, fresh?, id?} -> the plan at top level plus {id, favorite, note, recipe, recipe_src}:
                                           {id, dish, assumption, steps[], tip, favorite, note, recipe, recipe_src}, or {error}.
                                           If the same dish+quantity was asked before it answers from history, adding
@@ -838,6 +864,14 @@ li:last-child>.row{border-bottom:0}
    GET  /api/memory                    -> {lines: [{text, mine}], updated_at}: Memoria de la cocina; mine = they wrote or corrected it.
    POST /api/memory {lines[], base[]}  -> the same shape, merged against base (what the editor opened with); or {error}.
    An account has a number of recipes and a daily limit of AI requests: past them, 402 (suggest) and 429 with {error}; 429 too when all the accounts together used up the day's. Not a phone with a house code.
+   A pack is 50 more recipes for one payment of $ 5.000 through Mercado Pago; accounts only, the household is refused.
+   POST /api/pack                      -> {url}: Mercado Pago's checkout for one pack. The page goes there only when it is https on mercadopago.com or
+                                          mercadopago.com.ar; 502 {error} when Mercado Pago is not set up or does not answer.
+   POST /api/pack/check                -> {recipes_left}, after asking Mercado Pago for this account's payments. Asked on coming back to the front with a
+                                          purchase open and once after a 402, before the sheet that sells; not otherwise.
+   POST /api/pack/paid {type: 'order', data: {id}} -> always {}; no session. Sent from the return screen: Mercado Pago comes back to /?pago=1 adding
+                                          order_id (letters and digits, 64 at most) and status. The status only picks the words on that screen:
+                                          that the recipes were added is said from recipes_left alone.
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
 
@@ -880,9 +914,17 @@ const CACHE = 'hornero_history'; // last history, so the notebook paints before 
 const TODAY = 'hornero_today'; // last day of ideas, painted at once while it is still that day
 const WHO = 'hornero_email';   // the email signed in on this phone; phones with the house code have none
 const FLASH = 'hornero_flash'; // why the page reloaded to the gate ('house' | 'mail'), read once
+const PACK = 'hornero_pack';   // {at, left}: they went to Mercado Pago to pay a pack, and the answer is still to come
 const DEMO = new URLSearchParams(location.search).has('demo');
 let launch = new URLSearchParams(location.search).get('v'); // ?v=today from the push, read once after the gate
 if (launch) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
+// Back from Mercado Pago: /?pago=1 plus what it adds. Read once and taken off the address; the demo keeps its address.
+const pago = (() => {
+  const q = new URLSearchParams(location.search);
+  if (q.get('pago') !== '1') return null;
+  if (!DEMO) history.replaceState(null, '', location.pathname);
+  return { status: q.get('status'), id: q.get('order_id') || '' };
+})();
 const $ = (id) => document.getElementById(id);
 // No pinch zoom (they asked): iOS ignores user-scalable=no, but not a cancelled gesture.
 document.addEventListener('gesturestart', (e) => e.preventDefault());
@@ -907,7 +949,7 @@ let gone = false; // reloading: answers still on their way are dropped, so they 
 const never = new Promise(() => {});
 function forget(flash, next) {
   gone = true;
-  if (!DEMO) for (const k of [KEY, CACHE, TODAY, WHO]) localStorage.removeItem(k); // the demo keeps nothing, and leaves the real app's alone
+  if (!DEMO) for (const k of [KEY, CACHE, TODAY, WHO, PACK]) localStorage.removeItem(k); // the demo keeps nothing, and leaves the real app's alone
   try {
     if (next) localStorage.setItem(WHO, next);
     if (flash) sessionStorage.setItem(FLASH, flash);
@@ -915,7 +957,17 @@ function forget(flash, next) {
   location.reload();
 }
 
+// Every call goes through here. A 402 is an account out of recipes: a payment may have come in that this phone has not heard of,
+// so the server is asked once; if it had, the call is made again, and if not, the sheet that sells the pack opens over the caller's error.
 async function api(path, body, method = body ? 'POST' : 'GET') {
+  try { return await send(path, body, method); } catch (err) {
+    if (err.status !== 402 || !who) throw err; // never a phone with the house code
+    if (await packCheck(0)) return send(path, body, method);
+    openPack(true, asker);
+    throw err;
+  }
+}
+async function send(path, body, method) {
   if (gone) return never;
   if (DEMO) return demoApi(path, body, method);
   const house = localStorage.getItem(KEY) || '';
@@ -1002,6 +1054,7 @@ function show(view, back) {
     if (t.dataset.go === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   }
   $('v-' + view).querySelector('h1').focus({ preventScroll: true });
+  if (view === 'book') readLeft();
   if (back && view === 'book') { renderBook(); scrollTo(0, bookY); return; } // repaint local changes, no refetch
   scrollTo(0, 0);
   if (view === 'book') refreshBook();
@@ -1524,8 +1577,10 @@ let asking = 0; // the latest ask or list owns the home screen; an older reply t
 let setByApp = '';
 function setDish(dish, quantity) { $('dish').value = setByApp = dish; $('qty').value = quantity; paintFridge(null); }
 
-async function ask(dish, quantity) {
+let asker = null; // the button that asked: focus goes back to it when the sheet that sells the pack closes
+async function ask(dish, quantity, by = $('ask-btn')) {
   const n = ++asking;
+  asker = by;
   $('ask-err').hidden = true;
   setAsking(true, dish);
   try {
@@ -1577,7 +1632,7 @@ function paintFridge(ideas) {
   box.replaceChildren(...(ideas || []).map((i) => {
     // straight to ask, not through the form: a dish name must never be read as a list again
     // the options stay until a plan comes, so a failed one leaves the others to pick from
-    const b = ideaBtn(i.dish, false, () => { $('dish').value = setByApp = i.dish; ask(i.dish, $('qty').value.trim()); });
+    const b = ideaBtn(i.dish, false, (e) => { $('dish').value = setByApp = i.dish; ask(i.dish, $('qty').value.trim(), e.currentTarget); });
     const more = [i.why, i.missing && 'Falta: ' + i.missing].filter(Boolean).join(' ');
     if (more) b.firstChild.append(h('small', '', more));
     return b;
@@ -1603,7 +1658,7 @@ async function fridge(items) {
 }
 
 for (const b of document.querySelectorAll('[data-ex]')) {
-  b.addEventListener('click', () => { setDish(b.dataset.ex, b.dataset.qty || ''); ask(b.dataset.ex, b.dataset.qty || ''); });
+  b.addEventListener('click', () => { setDish(b.dataset.ex, b.dataset.qty || ''); ask(b.dataset.ex, b.dataset.qty || '', b); });
 }
 
 /* Notebook */
@@ -1758,7 +1813,7 @@ function paintIdeas() {
       const r = savedRow(i.id);
       if (r) list.push(ideaBtn(title(r), true, () => openPlan(r, 'home', true))); // deleted or taken out of Recetas: left out
     } else {
-      list.push(ideaBtn(i.dish, false, () => { setDish(i.dish, ''); ask(i.dish, ''); })); // as if typed, never read as a list
+      list.push(ideaBtn(i.dish, false, (e) => { setDish(i.dish, ''); ask(i.dish, '', e.currentTarget); })); // as if typed, never read as a list
     }
   }
   const idea = ideaRow(t);
@@ -2015,7 +2070,7 @@ $('redit').addEventListener('submit', async (e) => {
 });
 
 /* Gate: an email and the 6-digit code sent to it, or the code a house shares. */
-let who = DEMO ? null : localStorage.getItem(WHO); // the account's email, shown next to "Cerrar sesión"; null with a house code
+let who = DEMO ? (new URLSearchParams(location.search).has('recetas') ? 'vos@ejemplo.com' : null) : localStorage.getItem(WHO); // the account's email, shown next to "Cerrar sesión"; null with a house code
 let mail = '';                       // where the code went
 let againAt = 0, againTimer = 0;     // "Mandar otro código" waits, so a slow email is not asked for twice
 const AGAIN_S = 30;
@@ -2042,7 +2097,106 @@ function arrive(email) {
 function paintAcct() {
   $('out').hidden = !who;
   $('out-mail').textContent = who || '';
+  $('acct').hidden = !who || left == null;
+  $('acct-left').textContent = left == null ? '' : leftText();
 }
+
+/* The recipes of an account, and the pack of 50 it pays for with Mercado Pago. None of this for a phone with the house code. */
+let left = null;   // recipes left; null with a house code, or until /api/me says
+let buying = null; // {at, left}: gone to Mercado Pago to pay, the answer still to come. Kept on the phone: paying leaves this page.
+if (!DEMO) try { buying = JSON.parse(localStorage.getItem(PACK)); } catch {}
+const leftText = () => (left === 0 ? 'No te quedan recetas' : left === 1 ? 'Te queda 1 receta' : `Te quedan ${left} recetas`);
+function setLeft(n) { left = typeof n === 'number' ? n : null; paintAcct(); }
+function setBuying(b) {
+  buying = b;
+  if (!DEMO) try { if (b) localStorage.setItem(PACK, JSON.stringify(b)); else localStorage.removeItem(PACK); } catch {}
+}
+// Asked again each time the Cuaderno opens: the line under it is never an old count.
+function readLeft() { if (who) whoAmI().then((me) => { if (me && me !== 401) setLeft(me.recipes_left); }); }
+
+// The address to pay at comes in an answer: the page goes only to Mercado Pago's own, over https.
+function mpUrl(s) {
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' && /(^|\.)mercadopago\.com(\.ar)?$/.test(u.hostname) ? u.href : null;
+  } catch { return null; }
+}
+if (DEMO) console.assert(mpUrl('https://www.mercadopago.com.ar/checkout/v1/redirect?pref_id=1') && mpUrl('https://mercadopago.com/x')
+  && !['http://www.mercadopago.com.ar/', 'https://mercadopago.com.evil.com/', 'https://evilmercadopago.com/', 'https://mercadopago.com@evil.com/', 'https://evil.com/?mercadopago.com',
+    'javascript:alert(1)', '/checkout', '', undefined].some(mpUrl), 'mpUrl lets a wrong address through');
+
+// POST /api/pack/check: the server asks Mercado Pago whether a payment came in. True, and said, when there are more recipes than `base`.
+async function packCheck(base) {
+  let n;
+  try { n = (await send('/api/pack/check', {}, 'POST')).recipes_left; } catch { return false; } // no answer: nothing is known, nothing is said
+  if (typeof n !== 'number') return false;
+  setLeft(n);
+  if (typeof base !== 'number' || n <= base) return false;
+  setBuying(null);
+  $('pack').close();
+  $('ask-err').hidden = true; // "Ya usaste todas tus recetas" is no longer so
+  toast(`Entró tu pago. ${leftText()}.`);
+  return true;
+}
+// In front again with a purchase open (back from Mercado Pago, or the page opened anew): did it come in? The address to pay at lasts a day.
+let checking = false; // coming to the front can be told twice (visibilitychange and pageshow): one question, one toast
+function packBack() {
+  if (!buying || !who || checking) return;
+  if (!(Date.now() - buying.at < 864e5)) return setBuying(null);
+  checking = true;
+  packCheck(buying.left).finally(() => { checking = false; });
+}
+let packBy = null;
+function openPack(out, by) {
+  packBy = by;
+  $('pack-title').textContent = out ? 'Te quedaste sin recetas' : 'Sumá 50 recetas';
+  $('pack-err').hidden = true;
+  const d = $('pack');
+  if (!d.open) { if (typeof d.showModal === 'function') d.showModal(); else d.open = true; }
+  $('pack-title').focus();
+}
+$('pack-open').addEventListener('click', () => openPack(left === 0, $('pack-open')));
+// The browser gives focus back by itself, except to a button that was hidden when the sheet opened, as after a 402.
+$('pack').addEventListener('close', () => {
+  for (const el of [packBy, $('dish')]) if (el && document.activeElement === document.body) el.focus();
+});
+$('pack-go').addEventListener('click', async () => {
+  $('pack-err').hidden = true;
+  try {
+    await busy($('pack-go'), 'Abriendo Mercado Pago…', async () => {
+      const url = mpUrl((await send('/api/pack', {}, 'POST')).url);
+      if (!url) throw new Error('No pude abrir Mercado Pago. Probá de nuevo en un rato.');
+      setBuying({ at: Date.now(), left });
+      if (DEMO) setTimeout(packBack, 1500); else location.assign(url); // the demo goes nowhere: its payment comes in by itself
+      await new Promise((r) => setTimeout(r, 3000)); // the button still says so while the page leaves
+    });
+  } catch (err) {
+    $('pack-err').textContent = err.message || 'No pude abrir Mercado Pago. Probá de nuevo en un rato.';
+    $('pack-err').hidden = false;
+  }
+});
+
+// The screen Mercado Pago comes back to, a step of the gate so nothing of the app starts under it. It may be a browser that is not signed in
+// (an installed app on the iPhone pays in another one): it only tells the server which order to look at, and repeats what Mercado Pago said.
+// The status in the address is anyone's to write: it picks the words and nothing else, and the words never say the recipes were added.
+// Only recipes_left says that, in the app (packBack, and the line under the Cuaderno). A status it does not know reads as still waiting.
+function showPago() {
+  const ok = pago.status === 'approved', no = ['rejected', 'failure', 'failed', 'cancelled', 'canceled', 'expired', 'null'].includes(pago.status);
+  const say = (text) => { $('pago-sub').textContent = text + (who ? '' : ' Ya podés cerrar esta ventana y volver a Hornero.'); };
+  $('pago-title').textContent = ok ? 'Pago aprobado' : no ? 'El pago no se hizo' : 'Tu pago está en camino';
+  if (ok) say('Hornero suma tus 50 recetas apenas lo confirma con Mercado Pago.');
+  else if (no) say('Mercado Pago no lo aprobó. Podés probar de nuevo cuando quieras.');
+  else say('Cuando Mercado Pago lo confirme, tus 50 recetas aparecen solas.');
+  $('pago-back').hidden = !who;
+  gate('pago');
+  if (!/^[A-Za-z0-9]{1,64}$/.test(pago.id) || pago.id === 'null') return; // no order in the address: the app asks by itself once they are back in it (packBack)
+  const body = { type: 'order', data: { id: pago.id } };
+  // Not through api(): signed out is the usual case here, and a 401 there forgets the phone.
+  (DEMO ? demoApi('/api/pack/paid', body, 'POST') : fetch('/api/pack/paid', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then((r) => { if (!r.ok) throw 0; }))
+    .catch(() => { if (!no) say('Tus 50 recetas pueden tardar unos minutos en aparecer.'); });
+}
+$('pago-back').addEventListener('click', () => location.replace(DEMO ? '?demo&recetas=' + demo.left : location.pathname));
 // Inside: what the phone kept is on screen at once, and the first call checks the house code or the session in the background.
 function comeIn() {
   paintAcct();
@@ -2051,11 +2205,12 @@ function comeIn() {
   const first = loadHistory().catch(() => {}); // a 401 already reloaded to the gate
   first.then(paintIdeas);
   if (rows) consumeLaunch(); else first.then(consumeLaunch);
+  packBack();
 }
 // GET /api/me, outside api(): here a 401 is an answer. Resolves to the body, 401, or null when nothing useful came in 6 s
 // (no server yet, no network, a hang), and nobody is thrown out for that.
 function whoAmI() {
-  if (DEMO) return Promise.resolve(null);
+  if (DEMO) return Promise.resolve(who ? { email: who, recipes_left: demo.left } : null);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 6000);
   return fetch('/api/me', { signal: ctl.signal })
@@ -2693,8 +2848,12 @@ if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.addEventListe
 /* Demo backend (?demo): canned answers, changes live in memory until reload.
    Error triggers: a dish with "error" fails its recipe ("Receta" tab) and fails saving or editing a recipe of their own;
    reading a text with "borroso" fails as unreadable, one with "hola" as not a recipe.
-   A pasted text with US measures (US_PASTE: cup, tbsp, oz, lb, stick, °F, preheat...) reads as the brownies, translated and converted. */
-const demo = { next: 100, rows: null };
+   A pasted text with US measures (US_PASTE: cup, tbsp, oz, lb, stick, °F, preheat...) reads as the brownies, translated and converted.
+   ?demo&recetas=N opens as an account with N recipes left (12 after signing in at the gate); at 0 a new dish answers 402 and the sheet that sells the pack opens.
+   Paying goes nowhere: the payment comes in by itself. &mp=caido: Mercado Pago does not answer. &mp=pagado: a payment came in that the phone has not heard of.
+   ?demo&pago=1&status=approved|pending|rejected&order_id=ORD1 is the screen Mercado Pago comes back to; with &recetas=N, as in a browser that is signed in. */
+const DEMO_MP = new URLSearchParams(location.search).get('mp');
+const demo = { next: 100, rows: null, left: Math.max(0, parseInt(new URLSearchParams(location.search).get('recetas') ?? 12) || 0), paid: DEMO_MP === 'pagado' };
 const EMPANADAS = { dish: 'Empanadas de atún', assumption: 'Calculé 12 empanadas en una bandeja.', tip: 'Pinchalas con un tenedor antes de hornear para que no se inflen.',
   steps: [{ program: 'P01', purpose: 'Cocción', temp_c: 200, minutes: 20, position: 'C', preheat_min: 15, accessory: 'bandeja lisa', note: 'Rotá la bandeja a mitad de cocción.' }] };
 const R_EMPANADAS = { dish: 'Empanadas de atún', servings: '12 empanadas',
@@ -2817,6 +2976,12 @@ async function demoApi(path, body, method) {
     if (body.code === '000000') throw Object.assign(new Error(WRONG), { status: 400 });
     return {};
   }
+  if (path.startsWith('/api/pack')) {
+    if (DEMO_MP === 'caido') throw Object.assign(new Error('Mercado Pago no responde. Probá de nuevo en un rato.'), { status: 502 });
+    if (path === '/api/pack') { demo.paid = true; return { url: 'https://www.mercadopago.com.ar/checkout/v1/redirect?pref_id=demo' }; }
+    if (path === '/api/pack/check') { if (demo.paid) { demo.paid = false; demo.left += 50; } return { recipes_left: demo.left }; }
+    return {};
+  }
   if (path.startsWith('/api/cook')) return demoCook(path, body, method);
   if (path === '/api/push')return { key: 'demo', hour: demo.hour ?? 9 };
   if (path.startsWith('/api/push/')) { // the subscription is pretend: no service worker in the demo
@@ -2853,6 +3018,8 @@ async function demoApi(path, body, method) {
       : demo.rows.find((r) => key(r.dish) === key(body.dish) && key(r.quantity) === key(body.quantity));
     const answer = (r, extra) => ({ id: r.id, ...structuredClone(r.plan), ...extra, favorite: !!r.favorite, note: r.note, recipe: structuredClone(r.recipe ?? null), recipe_src: r.recipe_src ?? null });
     if (old && !body.fresh) return answer(old, { cached: true });
+    if (who && !demo.left) throw Object.assign(new Error('Ya usaste todas tus recetas. Las que ya tenés siguen en tu Cuaderno.'), { status: 402 });
+    if (who) demo.left--;
     await wait(2600);
     const row = old || { id: demo.next++, dish: body.dish, quantity: body.quantity, favorite: 0, note: '' };
     Object.assign(row, { plan: demoPlan(body.dish), created_at: new Date().toISOString(), plan_base: null, note_applied: row.note }); // a fresh plan is its own base, and read the note
@@ -3081,14 +3248,15 @@ paintInstall();
 $('demo').hidden = !DEMO;
 let flash = ''; // why the last page reloaded to the gate
 try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLASH); } catch {}
-if (localStorage.getItem(KEY) || who) {
+if (pago) showPago();
+else if (localStorage.getItem(KEY) || who) {
   if (!DEMO) try { rows = JSON.parse(localStorage.getItem(CACHE)).map(toRow).filter(Boolean); } catch { rows = null; }
   if (!DEMO) try { today = JSON.parse(localStorage.getItem(TODAY)); } catch { today = null; }
   comeIn();
   // The session is a cookie this page cannot read: if it is now another account's, what is on screen is not theirs.
   // Phones with the house code never ask: they open as always, whatever /api/me does.
   if (!localStorage.getItem(KEY)) whoAmI().then((me) => {
-    if (me === 401) forget('mail'); else if (me && me.email !== who) forget('', me.email);
+    if (me === 401) forget('mail'); else if (me && me.email !== who) forget('', me.email); else if (me) setLeft(me.recipes_left);
   });
 } else {
   gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash ? 'Se cerró la sesión. Entrá de nuevo.' : '');
@@ -3100,6 +3268,7 @@ if (localStorage.getItem(KEY) || who) {
     if (!me || !me.email || $('v-gate').hidden || $('email').value || document.querySelector('#v-gate [data-step="mail"]').hidden) return;
     $('install').close(); // already in: the steps stay in Cuaderno
     arrive(me.email);
+    setLeft(me.recipes_left);
     comeIn();
   });
 }
@@ -3108,7 +3277,7 @@ function resume() {
   wake();
   if (document.hidden) { recipeReq.forEach((r) => (r.slept = true)); return; }
   if (!$('v-home').hidden) { paintIdeas(); freshToday(); }
-  if ($('v-gate').hidden) { loadCook(); checkPush().catch(() => {}); } // the other phone may have moved the cooking on
+  if ($('v-gate').hidden) { loadCook(); checkPush().catch(() => {}); packBack(); } // the other phone may have moved the cooking on; a payment may have come in
   // The open row's recipe request was dropped while the app slept (iOS drops it): ask again, no tap needed.
   const req = current && recipeReq.get(current.id);
   if (req && req.err && req.net && !$('v-plan').hidden) getRecipe(current);

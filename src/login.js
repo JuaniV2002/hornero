@@ -56,7 +56,7 @@ const giveBack = async (env, kind, who) =>
 // name+tag@ reaches the same inbox as name@, so both share one send limit. They are still two accounts.
 const inbox = (email) => email.replace(/^([^+]+)\+[^@]*/, "$1");
 // An IPv6 customer holds a whole /64, so that is what counts as one address.
-const network = (ip) => (ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip);
+export const network = (ip) => (ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip);
 
 async function mailCode(env, email, code) {
   await env.EMAIL.send({

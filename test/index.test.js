@@ -1288,6 +1288,12 @@ test("rate limit: the gate is limited per address before the code is compared, s
   assert.deepEqual([...new Set(env.GATE_LIMIT.keys)], ["1.1.1.1", "2.2.2.2"]);
 });
 
+test("rate limit: one IPv6 network is one address at the gate", async () => {
+  const env = { ...fakeEnv(), GATE_LIMIT: limiter(2) };
+  const from = async (ip) => (await handle(new Request("http://x/api/history", { headers: { "X-Hornero-Code": "nope", "CF-Connecting-IP": ip } }), env)).status;
+  assert.deepEqual([await from("2001:db8:1:2::1"), await from("2001:db8:1:2:3:4:5:6"), await from("2001:db8:1:2::9"), await from("2001:db8:1:3::1")], [401, 401, 429, 401]);
+});
+
 /* Idea of the day and "Ideas para ahora" (docs/design-features.md 6, 7, 8). Namespace imports, so the rest of the file runs without them. */
 import * as worker from "../src/index.js";
 import * as ovenJs from "../src/oven.js";

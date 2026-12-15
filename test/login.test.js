@@ -80,13 +80,13 @@ test("login: mail, code, cookie, /api/me; the second sign-in of an address is th
   const ok = await verify(env, "ANA@x.com", code);
   assert.deepEqual([ok.status, ok.body], [200, {}]);
   assert.match(ok.set, /^__Host-hornero=[\w-]{43}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=15552000$/);
-  assert.deepEqual((await me(env, ok.cookie)).body, { email: ANA, house: 2 });
+  assert.deepEqual((await me(env, ok.cookie)).body, { email: ANA, house: 2, recipes_left: 2 });
   assert.deepEqual({ ...env.db.prepare("SELECT id, personal FROM houses WHERE id = 2").get() }, { id: 2, personal: 0 });
   assert.equal((await me(env)).status, 401);
 
   const again = await signIn(env, ANA);
   assert.notEqual(again.Cookie, ok.cookie.Cookie);
-  assert.deepEqual((await me(env, again)).body, { email: ANA, house: 2 });
+  assert.deepEqual((await me(env, again)).body, { email: ANA, house: 2, recipes_left: 2 });
   assert.deepEqual([count(env, "houses"), count(env, "users"), count(env, "sessions")], [2, 1, 2]);
 });
 
@@ -428,7 +428,7 @@ test("the household's code: it alone decides, as before, and works with migratio
   const env = fakeEnv(files.filter((f) => f < "0012"));
   const house = { "X-Hornero-Code": CODE };
   const bare = { "Sec-Fetch-Site": "" }; // what a request says about its page is not looked at
-  assert.deepEqual((await me(env, { ...house, ...bare })).body, { email: null, house: 1 });
+  assert.deepEqual((await me(env, { ...house, ...bare })).body, { email: null, house: 1, recipes_left: null });
   assert.equal((await call(env, "GET", "/api/history", undefined, house)).status, 200);
   assert.equal((await call(env, "POST", "/api/memory", { lines: [], base: [] }, { ...house, ...bare })).status, 200);
   assert.doesNotMatch(env.sql.join(" "), /users|sessions|login_/);
@@ -441,7 +441,7 @@ test("the household's code: it alone decides, as before, and works with migratio
   assert.equal((await me(full, { ...ana, "X-Hornero-Code": "nope" })).status, 401);
   // The page sends the header empty on a phone with an account: no code, so the cookie decides, with its rules.
   const empty = { "X-Hornero-Code": "" };
-  assert.deepEqual((await me(full, { ...ana, ...empty })).body, { email: ANA, house: 2 });
+  assert.deepEqual((await me(full, { ...ana, ...empty })).body, { email: ANA, house: 2, recipes_left: 2 });
   assert.equal((await me(full, empty)).status, 401);
   assert.equal((await call(full, "DELETE", "/api/history/1", undefined, { ...ana, ...empty, "Sec-Fetch-Site": "cross-site" })).status, 403);
   // The gate counts sign-in too, before anything else.

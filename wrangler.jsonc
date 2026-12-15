@@ -39,6 +39,13 @@
   // 2. Migrations 0012 and 0013 applied, and the secret that signs the codes: openssl rand -base64 32 | npx wrangler secret put LOGIN_SECRET
   // 3. Uncomment the line below and deploy.
   // "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hola@mihornero.com"] }],
+  // Packs of recipes with Mercado Pago (src/pay.js). To start selling, in this order:
+  // 1. Migration 0014: without it every route that asks the model fails, the household's too.
+  // 2. The seller's production access token and its user id: npx wrangler secret put MP_ACCESS_TOKEN, and again with MP_USER_ID.
+  //    Without both buying answers 502 and the rest works.
+  // 3. Deploy.
+  // 4. In Mercado Pago's panel, Webhooks, production: https://mihornero.com/api/pack/paid, events Order and Chargebacks.
+  // MP_TEST=1 also credits test orders (ORDTST…): only ever in .dev.vars, never here.
   "d1_databases": [
     {
       "binding": "DB",
