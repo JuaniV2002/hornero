@@ -270,6 +270,54 @@ test("login: with no mail binding, no secret or a mail that fails it is a 502 an
   assert.equal((await verify(env, ANA, lastCode(env))).status, 200); // the one that did arrive still works
 });
 
+test("login: name+tag@ shares the send limit of name@, and is still another account", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const ip = (n) => ({ "CF-Connecting-IP": `4.4.4.${n}` });
+  const ana = await signIn(env, ANA), tag = await signIn(env, "ana+1@x.com");
+  assert.notEqual((await me(env, ana)).body.house, (await me(env, tag)).body.house);
+  for (let i = 2; i < 10; i++) assert.equal((await ask(env, `ana+${i}@x.com`, ip(i))).status, 200);
+  for (const email of [ANA, "ana+1@x.com", "ana+otra+vez@x.com"]) assert.equal((await ask(env, email, ip(50))).status, 429, email);
+  assert.equal(env.mails.length, 10);
+  for (const email of ["ana@y.com", "+ana@x.com", "+beto@x.com"]) assert.equal((await ask(env, email, ip(51))).status, 200, email);
+});
+
+test("login: at most 100 mails a day in all, also when asked together; the address keeps its own limit", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const ip = (n) => ({ "CF-Connecting-IP": `5.5.${n}.1` });
+  const all = await Promise.all(Array.from({ length: 110 }, (_, i) => ask(env, `p${i}@x.com`, ip(i))));
+  assert.deepEqual([200, 429].map((s) => all.filter((r) => r.status === s).length), [100, 10]);
+  assert.equal(env.mails.length, 100);
+  t.mock.timers.setTime(NOW + DAY - 1);
+  for (let i = 0; i < 12; i++) assert.equal((await ask(env, ANA, ip(200 + i))).status, 429);
+  t.mock.timers.setTime(NOW + DAY);
+  assert.equal((await ask(env, ANA)).status, 200); // the twelve refused did not use up hers
+});
+
+test("login: a send that fails gives its count back to the address and to the total, not to the IP", async (t) => {
+  clock(t);
+  t.mock.method(console, "error", () => {});
+  const env = fakeEnv();
+  const ip = (n) => ({ "CF-Connecting-IP": `6.6.${n}.1` });
+  const { send } = env.EMAIL;
+  let tried = 0;
+  env.EMAIL.send = async () => { tried++; throw Object.assign(new Error("x"), { code: "E_INTERNAL_SERVER_ERROR" }); };
+  for (let i = 0; i < 12; i++) assert.equal((await ask(env, ANA, ip(i))).status, 502);
+  for (let i = 0; i < 100; i++) assert.equal((await ask(env, `p${i}@x.com`, ip(20 + i))).status, 502);
+  tried = 0;
+  for (let i = 0; i < 40; i++) await ask(env, BETO, ip(150));
+  assert.equal(tried, 30);
+  // Counted before the send: twenty at once reach the mail service ten times, though all of them fail.
+  tried = 0;
+  await Promise.all(Array.from({ length: 20 }, (_, i) => ask(env, "caro@x.com", ip(160 + i))));
+  assert.equal(tried, 10);
+  env.EMAIL.send = send;
+  assert.equal((await ask(env, "caro@x.com", ip(180))).status, 200); // the ten refused were not counted
+  for (let i = 0; i < 10; i++) assert.equal((await ask(env, ANA, ip(190 + i))).status, 200);
+  assert.equal((await ask(env, ANA, ip(201))).status, 429); // what was refused or failed gave no extra
+});
+
 test("logout: the session is gone, so the old cookie is too; other sessions stay", async (t) => {
   clock(t);
   const env = fakeEnv();

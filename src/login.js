@@ -10,7 +10,11 @@ const MAIL_FROM = { email: "hola@mihornero.com", name: "Hornero" };
 
 // Sent and tried, in D1: the rate limit bindings count per location. The email ones bound guessing (10 tries a day at one in a
 // million) and the mail one inbox gets; the IP ones are wide, since a mobile carrier puts many phones behind one address.
-const LIMITS = { "send-email": [10, DAY], "send-ip": [30, HOUR], "try-email": [10, DAY], "try-ip": [100, HOUR] };
+// send-all is everyone's mail together: 100 a day is about the 3,000 a month that Workers Paid includes. Cloudflare also has a daily
+// quota per account, but publishes no number for it.
+// shortcut: reaching send-all closes new sign-ins for the day, and a few networks are enough to do it on purpose. Upgrade: Turnstile
+// on the sign-in form, then a higher cap.
+const LIMITS = { "send-email": [10, DAY], "send-ip": [30, HOUR], "send-all": [100, DAY], "try-email": [10, DAY], "try-ip": [100, HOUR] };
 
 const enc = new TextEncoder();
 const sha256 = async (s) => b64u(await crypto.subtle.digest("SHA-256", enc.encode(s)));
@@ -34,17 +38,23 @@ export function newCode(random = (a) => crypto.getRandomValues(a)) {
   return String(n % 1e6).padStart(6, "0");
 }
 
-// Counts one and tells whether it was within the limit. One statement, so simultaneous requests can't share a number.
+const countKey = (env, kind, who) => hmac(env, `${kind}:${who}`);
+// Counts one and tells whether it was within the limit. One statement, so simultaneous requests can't share a number. What is
+// refused is not counted, so giving one back always frees a place.
 async function within(env, kind, who) {
   const [max, span] = LIMITS[kind];
   const now = Date.now();
   const row = await env.DB.prepare(
     `INSERT INTO login_counts (key, n, resets_at) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET
        n = CASE WHEN resets_at <= ? THEN 1 ELSE n + 1 END, resets_at = CASE WHEN resets_at <= ? THEN excluded.resets_at ELSE resets_at END
-     RETURNING n`
-  ).bind(await hmac(env, `${kind}:${who}`), now + span, now, now).first();
-  return row.n <= max;
+     WHERE resets_at <= ? OR n < ? RETURNING n`
+  ).bind(await countKey(env, kind, who), now + span, now, now, now, max).first();
+  return row !== null;
 }
+const giveBack = async (env, kind, who) =>
+  env.DB.prepare("UPDATE login_counts SET n = n - 1 WHERE key = ? AND n > 0").bind(await countKey(env, kind, who)).run();
+// name+tag@ reaches the same inbox as name@, so both share one send limit. They are still two accounts.
+const inbox = (email) => email.replace(/^([^+]+)\+[^@]*/, "$1");
 // An IPv6 customer holds a whole /64, so that is what counts as one address.
 const network = (ip) => (ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip);
 
@@ -62,12 +72,20 @@ async function mailCode(env, email, code) {
 // Without the binding or the secret nobody can sign in or up; the household's code does not pass through here.
 export async function sendCode(env, email, ip) {
   if (!env.EMAIL || !env.LOGIN_SECRET) return "failed";
-  if (!(await within(env, "send-ip", network(ip))) || !(await within(env, "send-email", email))) return "busy";
+  if (!(await within(env, "send-ip", network(ip))) || !(await within(env, "send-email", inbox(email)))) return "busy";
+  if (!(await within(env, "send-all", ""))) {
+    await giveBack(env, "send-email", inbox(email));
+    return "busy";
+  }
   const code = newCode();
   try {
     await mailCode(env, email, code);
   } catch (err) {
     console.error("mail error", err?.code); // E_...; the message can quote the address
+    // No mail went out, so an outage must not use up the address's day or everyone's. The IP's count stays: it is what bounds
+    // a loop of failing sends, and it opens again within the hour.
+    await giveBack(env, "send-email", inbox(email));
+    await giveBack(env, "send-all", "");
     return "failed";
   }
   // Stored after the mail is out: one that could not be sent leaves the previous code working.
