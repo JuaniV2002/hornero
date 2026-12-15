@@ -143,7 +143,9 @@ export const withCooking = (Base) =>
 
     // State is saved before any push goes out, so a retried alarm never repeats one; pushes never throw (pushAll).
     async send(pushes) {
-      for (const p of pushes) await pushAll(this.env, { ...p, ttl: 1800 });
+      if (!pushes.length) return;
+      const house = (await this.ctx.storage.get("house")) ?? 1; // none: a cooking from before houses existed
+      for (const p of pushes) await pushAll(this.env, house, { ...p, ttl: 1800 });
     }
 
     // What the phones draw. Read only: what is due is shown as done, the alarm sends its push.
@@ -153,11 +155,13 @@ export const withCooking = (Base) =>
     }
 
     // { cook, busy }: busy when another cooking already runs (it is answered instead).
-    async start(snap) {
+    // The house is kept for the alarm, which has no caller to tell it.
+    async start(snap, house) {
       const now = this.now();
       const old = await this.ctx.storage.get("cook");
       if (old) return { cook: advance(old, now).cook, busy: true };
       const c = begin(snap, now);
+      await this.ctx.storage.put("house", house);
       await this.save(c);
       return { cook: c, busy: false };
     }

@@ -12,17 +12,18 @@
     "run_worker_first": ["/api/*"]
   },
   // Rate limits (src/index.js `allowed`). namespace_id: any integer not used by another Worker on the account,
-  // or the counters are shared. Counted per Cloudflare location, which is fine for two people in one city.
+  // or the counters are shared. Counted per Cloudflare location, so a house whose phones reach two locations gets the limit in each.
   "ratelimits": [
-    { "name": "MODEL_LIMIT", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } }, // every call that asks the model
+    { "name": "MODEL_LIMIT", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } }, // every call that asks the model, per house
     { "name": "GATE_LIMIT", "namespace_id": "7302", "simple": { "limit": 60, "period": 60 } } // every /api request, per address, before the code check
   ],
   // Idea of the day (src/index.js `cron`): 08:00 UTC = 05:00 Argentina, an hour before the 6:00 that opens the day
-  // and the spec's 09:00 UTC bound. If it fails, the first phone that opens the app makes the day instead.
-  // Every hour (src/index.js `dailyPush`): the idea's push goes out at the house's hour (6:00 to 21:00 Argentina, 9:00 by default).
+  // and the spec's 09:00 UTC bound. Each personal house has its own; the others share one.
+  // If it fails, the first phone that opens the app makes the day instead.
+  // Every hour (src/index.js `dailyPush`): the idea's push goes out at each house's hour (6:00 to 21:00 Argentina, 9:00 by default).
   // At 08:00 UTC either event makes the day (src/index.js `scheduled`): both firing, or only one, is fine.
   "triggers": { "crons": ["0 8 * * *", "0 * * * *"] },
-  // The cooking timer (src/cook.js): one object for the house, whose alarm sends the pushes on time. SQLite-backed (free plan).
+  // The cooking timer (src/cook.js): one object per house, whose alarm sends the pushes on time. SQLite-backed (free plan).
   "durable_objects": { "bindings": [{ "name": "COOK", "class_name": "Cook" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Cook"] }],
   // Web Push (src/push.js). The key pair is the secret VAPID_PRIVATE_KEY (scripts/vapid.mjs); without it there are no pushes.

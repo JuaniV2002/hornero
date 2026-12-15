@@ -305,7 +305,7 @@ test("push: every phone gets the message encrypted for it; a phone the service f
   const a = await phone("https://web.push.apple.com/a"), b = await phone("https://web.push.apple.com/b"), c = await phone("https://fcm.googleapis.com/fcm/send/c");
   for (const p of [a, b, c]) env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, 0)").run(p.endpoint, p.keys.p256dh, p.keys.auth);
   const sent = pushServices(t, { [b.endpoint]: 410, [c.endpoint]: 404 });
-  assert.equal(await pushAll(env, { title: "Horno caliente", body: "Meté la comida.", url: "/?v=cook", ttl: 1800 }), 1);
+  assert.equal(await pushAll(env, 1, { title: "Horno caliente", body: "Meté la comida.", url: "/?v=cook", ttl: 1800 }), 1);
   assert.equal(sent.length, 3);
   const toA = sent.find((s) => s.url === a.endpoint);
   assert.equal(toA.init.method, "POST");
@@ -320,10 +320,10 @@ test("push: without the secret nothing is sent and nothing throws", async (t) =>
   const env = fakeEnv();
   env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES ('https://web.push.apple.com/a', 'x', 'y', 0)").run();
   const sent = pushServices(t);
-  assert.equal(await pushAll(env, { title: "x", body: "y", url: "/" }), 0);
+  assert.equal(await pushAll(env, 1, { title: "x", body: "y", url: "/" }), 0);
   assert.equal(sent.length, 0);
   env.VAPID_PRIVATE_KEY = "not json";
-  assert.equal(await pushAll(env, { title: "x", body: "y", url: "/" }), 0);
+  assert.equal(await pushAll(env, 1, { title: "x", body: "y", url: "/" }), 0);
 });
 
 // ---- routes ----
@@ -415,7 +415,7 @@ test("routes: cook input is checked", async () => {
 test("routes: the idea of the day cooks from its snapshot, with its row once saved", async () => {
   const env = fakeEnv();
   const idea = { dish: "Empanadas de atún", plan: { ...twoSteps(), dish: "Empanadas de atún" }, recipe: null, recipe_src: null };
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0)").run(JSON.stringify({ idea, slots: [] }));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-10', ?, 0)").run(JSON.stringify({ idea, slots: [] }));
   const res = await handle(req("/api/cook", { method: "POST", body: { day: "2026-12-10" } }), env);
   const { cook } = await res.json();
   assert.equal(cook.dish, "Empanadas de atún");
@@ -494,7 +494,7 @@ test("daily push: at the house's hour, once, to the phones with it on", async (t
   const on = await phone("https://web.push.apple.com/on"), off = await phone("https://web.push.apple.com/off");
   env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, 1, 0), (?, ?, ?, 0, 0)").run(on.endpoint, on.keys.p256dh, on.keys.auth, off.endpoint, off.keys.p256dh, off.keys.auth);
   const idea = { dish: "Empanadas de atún", plan: twoSteps(), recipe: null, recipe_src: null };
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0)").run(JSON.stringify({ idea, slots: [] }));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-10', ?, 0)").run(JSON.stringify({ idea, slots: [] }));
   const sent = pushServices(t);
   await dailyPush(Date.UTC(2026, 11, 10, 11, 0), env); // 8:00 ART: not the hour
   assert.equal(sent.length, 0);
@@ -504,10 +504,10 @@ test("daily push: at the house's hour, once, to the phones with it on", async (t
   assert.deepEqual(await on.open(sent[0].init.body), { title: "Hoy: empanadas de atún", body: "Tocá para ver la receta y cómo hornearla.", url: "/?v=today" });
 
   // another hour for the house; a day with no idea sends nothing
-  env.db.prepare("INSERT INTO settings (name, value) VALUES ('daily_hour', '21')").run();
+  env.db.prepare("INSERT INTO house_settings (house_id, name, value) VALUES (1, 'daily_hour', '21')").run();
   await dailyPush(Date.UTC(2026, 11, 12, 0, 0), env); // 21:00 ART on the 11th: no idea that day
   assert.equal(sent.length, 1);
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-11', ?, 0)").run(JSON.stringify({ idea: { ...idea, dish: "Pizza" }, slots: [] }));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-11', ?, 0)").run(JSON.stringify({ idea: { ...idea, dish: "Pizza" }, slots: [] }));
   await dailyPush(Date.UTC(2026, 11, 12, 0, 0), env);
   assert.equal(sent.length, 2);
   assert.equal((await on.open(sent[1].init.body)).title, "Hoy: pizza");
@@ -515,11 +515,11 @@ test("daily push: at the house's hour, once, to the phones with it on", async (t
 
 test("daily push: without the secret it does nothing, not even mark the day", async (t) => {
   const env = fakeEnv();
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', '{\"idea\":{\"dish\":\"x\"}}', 0)").run();
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-10', '{\"idea\":{\"dish\":\"x\"}}', 0)").run();
   const sent = pushServices(t);
   await dailyPush(Date.UTC(2026, 11, 10, 12, 0), env);
   assert.equal(sent.length, 0);
-  assert.equal(env.db.prepare("SELECT pushed_at FROM daily").get().pushed_at, null);
+  assert.equal(env.db.prepare("SELECT pushed_at FROM house_daily").get().pushed_at, null);
 });
 
 // ---- QA: edges ----
@@ -649,7 +649,7 @@ test("daily push: across 48 hourly crons it goes out once per day, never at 05:3
   const p = await phone();
   env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, 1, 0)").run(p.endpoint, p.keys.p256dh, p.keys.auth);
   const idea = (dish) => JSON.stringify({ idea: { dish, plan: twoSteps(), recipe: null, recipe_src: null }, slots: [] });
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0), ('2026-12-11', ?, 0)").run(idea("Uno"), idea("Dos"));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-10', ?, 0), (1, '2026-12-11', ?, 0)").run(idea("Uno"), idea("Dos"));
   const sent = pushServices(t);
   const start = Date.UTC(2026, 11, 10, 3, 0); // 00:00 ART on the 10th
   for (let h = 0; h < 48; h++) {
@@ -659,8 +659,8 @@ test("daily push: across 48 hourly crons it goes out once per day, never at 05:3
   assert.equal(sent.length, 2); // 9:00 ART each day
   assert.deepEqual([(await p.open(sent[0].init.body)).title, (await p.open(sent[1].init.body)).title], ["Hoy: uno", "Hoy: dos"]);
   // 05:30 ART is the previous night's job window, not an hour of the house: even set to 6:00 it must wait for 06:00
-  env.db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('daily_hour', '6')").run();
-  env.db.prepare("UPDATE daily SET pushed_at = NULL").run();
+  env.db.prepare("INSERT OR REPLACE INTO house_settings (house_id, name, value) VALUES (1, 'daily_hour', '6')").run();
+  env.db.prepare("UPDATE house_daily SET pushed_at = NULL").run();
   await dailyPush(Date.UTC(2026, 11, 10, 8, 30), env); // 05:30 ART
   assert.equal(sent.length, 2);
   await dailyPush(Date.UTC(2026, 11, 10, 9, 0), env); // 06:00 ART
@@ -690,7 +690,7 @@ test("push: a failed request or a busy service (0, 429, 5xx) gets one retry; a r
     if (a === "throw") throw new TypeError("network");
     return new Response(null, { status: a });
   });
-  assert.equal(await pushAll(env, { title: "x", body: "y", url: "/" }, { retryMs: 0 }), 2); // a and c on the retry
+  assert.equal(await pushAll(env, 1, { title: "x", body: "y", url: "/" }, { retryMs: 0 }), 2); // a and c on the retry
   assert.equal(sent.length, 7); // each twice, d once
   assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM push_subs").get().n, 4); // none forgotten
 });
@@ -723,7 +723,7 @@ test("routes: the test push has its own rate limit key", async (t) => {
   const sent = pushServices(t);
   const res = await handle(req("/api/push/test", { method: "POST", body: { endpoint: "https://web.push.apple.com/a" } }), env);
   assert.equal(res.status, 429);
-  assert.deepEqual(keys, ["push"]);
+  assert.deepEqual(keys, ["push:1"]);
   assert.equal(sent.length, 0);
 });
 
@@ -735,13 +735,13 @@ test("daily push: a day made late, or an hour missed, still gets its push that d
   const sent = pushServices(t);
   await dailyPush(Date.UTC(2026, 11, 10, 12, 0), env); // 9:00 ART: no idea yet
   assert.equal(sent.length, 0);
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', ?, 0)").run(idea("Tarta"));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-10', ?, 0)").run(idea("Tarta"));
   await dailyPush(Date.UTC(2026, 11, 10, 14, 0), env); // 11:00 ART: made late by a phone
   await dailyPush(Date.UTC(2026, 11, 10, 15, 0), env);
   assert.equal(sent.length, 1);
   assert.equal((await p.open(sent[0].init.body)).title, "Hoy: tarta");
   // the 11th's idea, every hour from 9:00 missed: 21:00 still sends, 22:00 and 23:00 never do
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-11', ?, 0)").run(idea("Pizza"));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-11', ?, 0)").run(idea("Pizza"));
   await dailyPush(Date.UTC(2026, 11, 12, 1, 0), env); // 22:00 ART
   await dailyPush(Date.UTC(2026, 11, 12, 2, 0), env); // 23:00 ART
   assert.equal(sent.length, 1);
@@ -751,10 +751,11 @@ test("daily push: a day made late, or an hour missed, still gets its push that d
 
 test("daily push: a day that can't be read is not marked pushed", async (t) => {
   const env = fakeEnv({ vapid: await vapidKey() });
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-10', 'not json', 0)").run();
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-10', 'not json', 0)").run();
+  env.db.prepare("INSERT INTO push_subs (endpoint, p256dh, auth, created_at) VALUES ('https://web.push.apple.com/a', 'x', 'y', 0)").run(); // a house with no phone is skipped
   pushServices(t);
   await assert.rejects(dailyPush(Date.UTC(2026, 11, 10, 12, 0), env));
-  assert.equal(env.db.prepare("SELECT pushed_at FROM daily").get().pushed_at, null);
+  assert.equal(env.db.prepare("SELECT pushed_at FROM house_daily").get().pushed_at, null);
 });
 
 test("scheduled: the 08:00 UTC event makes the day whichever cron it carries; other hours only push", async (t) => {

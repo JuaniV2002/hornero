@@ -1305,7 +1305,7 @@ const dayReply = (idea = {}, slots = {}) => ({
 });
 const clock = (t, iso) => t.mock.timers.enable({ apis: ["Date"], now: new Date(iso).getTime() });
 const today = (env, make) => handle(req("/api/today"), env, make);
-const days = (env) => env.db.prepare("SELECT day FROM daily WHERE data IS NOT NULL ORDER BY day").all().map((r) => r.day);
+const days = (env) => env.db.prepare("SELECT day FROM house_daily WHERE data IS NOT NULL ORDER BY day").all().map((r) => r.day);
 
 test("today: the first GET of the day makes it (one model call, the shared request shape), the next answers from the table", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
@@ -1377,7 +1377,7 @@ test("today: model failure or a bad answer -> 502 with a clean message, nothing 
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
   const logged = t.mock.method(console, "error", () => {});
-  const stored = () => env.db.prepare("SELECT COUNT(*) n FROM daily WHERE data IS NOT NULL").get().n;
+  const stored = () => env.db.prepare("SELECT COUNT(*) n FROM house_daily WHERE data IS NOT NULL").get().n;
   let calls = 0;
   const boom = () => ({ beta: { messages: { create: async () => { calls++; throw Object.assign(new Error("secret text"), { status: 529 }); } } } });
   const counted = (reply) => () => ({ beta: { messages: { create: async () => (calls++, reply) } } });
@@ -1409,11 +1409,11 @@ test("today: model failure or a bad answer -> 502 with a clean message, nothing 
 test("today: a claim left by a run that died is taken over after a while; a fresh one is not", async (t) => {
   clock(t, "2026-12-10T12:00:00Z");
   const env = fakeEnv();
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 6 * 60_000);
+  env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-10', ?)").run(Date.now() - 6 * 60_000);
   const ai = fakeClient(ok(dayReply()));
   assert.equal((await today(env, ai.make)).status, 200);
   assert.equal(ai.calls.length, 1);
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-11', ?)").run(Date.now() - 30_000);
+  env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-11', ?)").run(Date.now() - 30_000);
   await worker.cron(Date.UTC(2026, 11, 11, 8, 0), env, ai.make); // someone is on the 11th: the cron leaves it
   assert.equal(ai.calls.length, 1);
   await worker.cron(Date.UTC(2026, 11, 12, 8, 0), env, ai.make);
@@ -1441,7 +1441,7 @@ test("today: the model gets the saved recipes and the last days as data in the u
   const env = fakeEnv();
   for (let i = 0; i < 60; i++) insert(env, `Receta ${i} ` + "x".repeat(200), { favorite: true });
   for (let i = 0; i < 60; i++) insert(env, `Consulta ${i} ` + "y".repeat(200));
-  env.db.prepare("INSERT INTO daily (day, data, claimed_at) VALUES ('2026-12-09', ?, 0)").run(JSON.stringify({ idea: { dish: "Ñoquis al horno" }, slots: dayReply().slots }));
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (1, '2026-12-09', ?, 0)").run(JSON.stringify({ idea: { dish: "Ñoquis al horno" }, slots: dayReply().slots }));
   const ai = fakeClient(ok(dayReply()));
   await today(env, ai.make);
   const content = ai.calls[0].messages[0].content;
@@ -1506,7 +1506,7 @@ test("today: behind the code; making the day counts against the model limit, rea
   const res = await today(env, ai.make);
   assert.equal(res.status, 429);
   assert.equal(ai.calls.length, 0);
-  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily").get().n, 0);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM house_daily").get().n, 0);
   await worker.cron(Date.UTC(2026, 11, 10, 8, 0), env, ai.make);
   for (let i = 0; i < 3; i++) assert.equal((await today(env, ai.make)).status, 200);
   assert.equal((await handle(post("/api/today/save", { day: "2026-12-10" }), env)).status, 200);
@@ -1516,7 +1516,7 @@ test("today: a claim is stale only past 300 s (exactly 300 s is still held, 300.
   clock(t, "2026-12-10T08:00:00Z");
   const env = fakeEnv();
   const ai = fakeClient(ok(dayReply()));
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(Date.now() - 300_000);
+  env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-10', ?)").run(Date.now() - 300_000);
   await worker.cron(Date.now(), env, ai.make);
   assert.equal(ai.calls.length, 0);
   t.mock.timers.setTime(Date.now() + 1);
@@ -1561,7 +1561,7 @@ test("today: an idea with a blank dish, or slots that are not an object -> 502, 
     t.mock.timers.setTime(Date.now() + 180_001); // past the cooldown, so each reply reaches the check
   }
   assert.equal(calls, 3);
-  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM daily WHERE data IS NOT NULL").get().n, 0);
+  assert.equal(env.db.prepare("SELECT COUNT(*) n FROM house_daily WHERE data IS NOT NULL").get().n, 0);
 });
 
 test("today/save: body too big -> 413; array, null and empty body -> 400; nothing inserted", async (t) => {
@@ -1615,21 +1615,21 @@ test("today: a phone waiting for another run gives up at about 52 s with the 502
   const start = new Date("2026-12-10T12:00:00Z").getTime();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
   const env = fakeEnv();
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(start); // held by a run that is still asking
+  env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-10', ?)").run(start); // held by a run that is still asking
   const ai = fakeClient(ok(dayReply()));
   const res = await drive(t, today(env, ai.make));
   assert.equal(res.status, 502);
   assert.match((await res.json()).error, /idea/);
   assert.equal(ai.calls.length, 0);
   assert.ok(Date.now() - start >= 52_000 && Date.now() - start < 60_000, `${Date.now() - start} ms`);
-  assert.equal(env.db.prepare("SELECT failed_at FROM daily").get().failed_at, null); // a waiter marks nothing
+  assert.equal(env.db.prepare("SELECT failed_at FROM house_daily").get().failed_at, null); // a waiter marks nothing
 });
 
 test("today: a claim that goes stale while a phone waits is taken over by that phone, not waited out", async (t) => {
   const start = new Date("2026-12-10T12:00:00Z").getTime();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
   const env = fakeEnv();
-  env.db.prepare("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-10', ?)").run(start - 290_000); // stale in 10 s
+  env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-10', ?)").run(start - 290_000); // stale in 10 s
   const ai = fakeClient(ok(dayReply()));
   const res = await drive(t, today(env, ai.make));
   assert.equal(res.status, 200);
@@ -1655,10 +1655,10 @@ test("today: a run taken over as dead cannot write the day or mark it failed; th
   while (!live.release) await tick();
   dead.release({ stop_reason: "refusal", content: [] }); // the old run fails: it must not mark the new run's claim failed
   await first;
-  assert.equal(env.db.prepare("SELECT failed_at FROM daily").get().failed_at, null);
+  assert.equal(env.db.prepare("SELECT failed_at FROM house_daily").get().failed_at, null);
   live.release(ok(dayReply({ dish: "Tarta de jamón" })));
   await second;
-  assert.equal(JSON.parse(env.db.prepare("SELECT data FROM daily").get().data).idea.dish, "Tarta de jamón");
+  assert.equal(JSON.parse(env.db.prepare("SELECT data FROM house_daily").get().data).idea.dish, "Tarta de jamón");
 });
 
 test("today: a run taken over as dead that answers first does not write; the day is the new run's", async (t) => {
@@ -1674,10 +1674,10 @@ test("today: a run taken over as dead that answers first does not write; the day
   while (releases.length < 2) await tick();
   releases[0](ok(dayReply({ dish: "Pizza vieja" })));
   await first;
-  assert.equal(env.db.prepare("SELECT data FROM daily").get().data, null);
+  assert.equal(env.db.prepare("SELECT data FROM house_daily").get().data, null);
   releases[1](ok(dayReply({ dish: "Tarta de jamón" })));
   assert.equal((await (await second).json()).idea.dish, "Tarta de jamón");
-  assert.equal(JSON.parse(env.db.prepare("SELECT data FROM daily").get().data).idea.dish, "Tarta de jamón");
+  assert.equal(JSON.parse(env.db.prepare("SELECT data FROM house_daily").get().data).idea.dish, "Tarta de jamón");
 });
 
 test("today: only the phone that makes the day is charged the model limit; a phone waiting for it is not", async (t) => {
@@ -1764,11 +1764,11 @@ test("today: the cron's day searches and keeps the idea's recipe sources", async
 
 /* Memoria de la cocina (spec-memoria 5): the lines, their merge against base, the daily summary, and plans reading it. */
 const memOf = (env) => {
-  const r = env.db.prepare("SELECT * FROM memory").get();
+  const r = env.db.prepare("SELECT * FROM house_memory").get();
   return { ...r, lines: JSON.parse(r.lines), dropped: JSON.parse(r.dropped) };
 };
 const setMem = (env, lines, dropped = []) =>
-  env.db.prepare("UPDATE memory SET lines = ?, dropped = ?, rev = rev + 1").run(JSON.stringify(lines), JSON.stringify(dropped));
+  env.db.prepare("UPDATE house_memory SET lines = ?, dropped = ?, rev = rev + 1").run(JSON.stringify(lines), JSON.stringify(dropped));
 const L = (text, mine = false) => ({ text, mine });
 const saveMem = (env, lines, base) => handle(post("/api/memory", { lines, base }), env);
 const addRow = (env, dish, extra = {}) => {
@@ -1855,7 +1855,7 @@ test("memory: a save that loses the race to the other phone is read again and me
   const prepare = env.DB.prepare;
   let raced = false;
   env.DB.prepare = (sql) => {
-    if (!raced && sql.startsWith("UPDATE memory")) raced = true, setMem(env, [L("A"), L("Y", true)]); // lands between read and write
+    if (!raced && sql.startsWith("UPDATE house_memory")) raced = true, setMem(env, [L("A"), L("Y", true)]); // lands between read and write
     return prepare(sql);
   };
   const out = await (await saveMem(env, ["A", "B"], ["A"])).json();
@@ -1921,7 +1921,7 @@ test("memory summary: a save during the model call wins: its pinned and dropped 
   const prepare = env.DB.prepare;
   let raced = false;
   env.DB.prepare = (sql) => {
-    if (!raced && sql.startsWith("UPDATE memory SET lines")) raced = true, setMem(env, [L("Z", true)], ["b"]); // after the claim
+    if (!raced && sql.startsWith("UPDATE house_memory SET lines")) raced = true, setMem(env, [L("Z", true)], ["b"]); // after the claim
     return prepare(sql);
   };
   assert.equal(await worker.remember(env, ai.make), true);
@@ -1951,7 +1951,7 @@ test("memory summary: a failed or cut answer gives the claim back, so the next r
   const env2 = fakeEnv(); // the write itself keeps losing: the claim is given back too
   for (const d of ["Pollo", "Pan", "Pizza"]) addRow(env2, d);
   const prepare = env2.DB.prepare;
-  env2.DB.prepare = (sql) => (sql.startsWith("UPDATE memory SET lines") && setMem(env2, []), prepare(sql));
+  env2.DB.prepare = (sql) => (sql.startsWith("UPDATE house_memory SET lines") && setMem(env2, []), prepare(sql));
   await assert.rejects(worker.remember(env2, counting(memReply(["x"])).make), /memory busy/);
   assert.equal(memOf(env2).source, null);
   const ok2 = counting(memReply(["Les gusta dorado."]));
@@ -2018,7 +2018,7 @@ test("memory in plans: suggest, their own recipe and the idea of the day get it 
 
 test("memory in plans: a memory that cannot be read is skipped: the plan and the day are made as before", async (t) => {
   const env = fakeEnv();
-  env.db.exec("DROP TABLE memory");
+  env.db.exec("DROP TABLE house_memory");
   const logged = t.mock.method(console, "log", () => {});
   const ai = fakeClient(ok(plan()));
   assert.equal((await handle(post("/api/suggest", { dish: "pollo", quantity: "2" }), env, ai.make)).status, 200);
@@ -2052,7 +2052,7 @@ test("note adjust: a new note answers at once, then one model call rewrites that
   const env = fakeEnv();
   insert(env, "granola");
   env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'sonnet', recipe_claimed_at = 5").run(JSON.stringify(recipe()));
-  env.db.prepare("UPDATE memory SET lines = ?").run(JSON.stringify([{ text: "Les gusta bien dorado.", mine: false }]));
+  env.db.prepare("UPDATE house_memory SET lines = ?").run(JSON.stringify([{ text: "Les gusta bien dorado.", mine: false }]));
   const ai = hangClient();
   const { res, runs } = await saveNote(env, ai.make, GRANOLA_NOTE);
   // The save is answered before the model says anything, with the row as before (no internal columns).
@@ -2082,7 +2082,7 @@ test("note adjust: a new note answers at once, then one model call rewrites that
 test("note adjust: the question carries the plan they used, the note, keep-what-worked, 'Por tu nota' and the memory; system prompt as always", async () => {
   const env = fakeEnv();
   insert(env, "granola");
-  env.db.prepare("UPDATE memory SET lines = ?").run(JSON.stringify([{ text: "Les gusta bien dorado.", mine: false }]));
+  env.db.prepare("UPDATE house_memory SET lines = ?").run(JSON.stringify([{ text: "Les gusta bien dorado.", mine: false }]));
   const ai = seqClient(ok(adjusted()));
   const { runs } = await saveNote(env, ai.make, GRANOLA_NOTE);
   await Promise.all(runs);
@@ -2342,7 +2342,7 @@ test("note adjust: past the model limit nothing starts and the phone is told so;
   s = await saveNote(env, ai.make, GRANOLA_NOTE);
   assert.equal((await s.res.json()).adjusting, true);
   await Promise.all(s.runs);
-  assert.deepEqual(env.MODEL_LIMIT.keys, ["model"]);
+  assert.deepEqual(env.MODEL_LIMIT.keys, ["model:1"]);
   assert.deepEqual(JSON.parse(rowOf(env).plan), adjusted());
 });
 
@@ -2473,7 +2473,7 @@ test("ideas: behind the code and the shared model limit; bad input -> 400 withou
   assert.equal((await handle(post("/api/suggest", { dish: "pollo" }), env, fakeClient(ok(plan())).make)).status, 200);
   const res = await handle(post("/api/ideas", { items: "huevos, queso" }), env, ai.make);
   assert.equal(res.status, 429);
-  assert.deepEqual(env.MODEL_LIMIT.keys, ["model", "model"]);
+  assert.deepEqual(env.MODEL_LIMIT.keys, ["model:1", "model:1"]);
   assert.equal(ai.calls.length, 0);
 });
 

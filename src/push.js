@@ -83,22 +83,22 @@ export async function sendPush(env, jwk, sub, message, now = Date.now()) {
 
 const RETRY = (s) => s === 0 || s === 429 || s >= 500; // the request failed or the service is busy: worth one more try
 
-// One push to every stored phone (or one, by endpoint; or the ones with the daily idea on). A phone the push service no longer
+// One push to every phone of a house (or one, by endpoint; or the ones with the daily idea on). A phone the push service no longer
 // knows (404, 410) is forgotten; a failed request or a busy service (429, 5xx) gets one retry. Never throws: the timer must go
 // on whatever the push services do.
-export async function pushAll(env, message, { endpoint, daily, retryMs = 2000 } = {}) {
+export async function pushAll(env, house, message, { endpoint, daily, retryMs = 2000 } = {}) {
   const jwk = vapidJwk(env);
   if (!jwk) return 0;
   try {
-    const where = endpoint ? " WHERE endpoint = ?" : daily ? " WHERE daily = 1" : "";
-    const { results = [] } = await env.DB.prepare(`SELECT endpoint, p256dh, auth FROM push_subs${where}`).bind(...(endpoint ? [endpoint] : [])).all();
+    const and = endpoint ? " AND endpoint = ?" : daily ? " AND daily = 1" : "";
+    const { results = [] } = await env.DB.prepare(`SELECT endpoint, p256dh, auth FROM push_subs WHERE house_id = ?${and}`).bind(house, ...(endpoint ? [endpoint] : [])).all();
     const sent = await Promise.all(results.map(async (sub) => {
       let status = await sendPush(env, jwk, sub, message);
       if (RETRY(status)) {
         await new Promise((res) => setTimeout(res, retryMs));
         status = await sendPush(env, jwk, sub, message);
       }
-      if (status === 404 || status === 410) await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(sub.endpoint).run();
+      if (status === 404 || status === 410) await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ? AND house_id = ?").bind(sub.endpoint, house).run();
       else if (status < 200 || status > 299) console.log("push status", status);
       return status >= 200 && status <= 299;
     }));
