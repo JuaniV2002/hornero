@@ -1,0 +1,446 @@
+// Sign-in by emailed code (src/login.js, migration 0012), through handle() as the browser calls it.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { handle, scheduled } from "../src/index.js";
+import { newCode, emailOf, sweep } from "../src/login.js";
+
+const CODE = "test-code";
+const NOW = Date.parse("2026-12-10T15:00:00Z");
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+const migrate = (db, list) => list.forEach((f) => db.exec(readFileSync(new URL(f, MIGRATIONS), "utf8")));
+const ANA = "ana@x.com", BETO = "beto@x.com";
+
+// D1 over node:sqlite, keeping the SQL that ran; the mail binding keeps what it was given.
+function fakeEnv(list = files) {
+  const db = new DatabaseSync(":memory:");
+  migrate(db, list);
+  const env = { db, sql: [], mails: [], timers: [], HORNERO_CODE: CODE, LOGIN_SECRET: "test-secret" };
+  const stmt = (sql, args = []) => {
+    const ran = (how) => (env.sql.push(sql), db.prepare(sql)[how](...args));
+    return {
+      bind: (...a) => stmt(sql, a),
+      first: async () => ran("get") ?? null,
+      all: async () => ({ results: ran("all") }),
+      rows: () => ran("all"),
+      run: async () => ({ success: true, meta: { changes: ran("run").changes } }),
+    };
+  };
+  const batch = async (stmts) => {
+    db.exec("BEGIN");
+    try {
+      const out = stmts.map((s) => ({ results: s.rows() }));
+      db.exec("COMMIT");
+      return out;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  };
+  env.DB = { prepare: stmt, batch };
+  env.EMAIL = { send: async (m) => (env.mails.push(m), { messageId: "1" }) };
+  env.COOK = { getByName: (name) => ({ view: async () => (env.timers.push(name), null) }) };
+  return env;
+}
+const clock = (t, now = NOW) => t.mock.timers.enable({ apis: ["Date"], now });
+const OWN = { "Sec-Fetch-Site": "same-origin" };
+const call = async (env, method, path, body, headers = {}) => {
+  const res = await handle(new Request(`http://x${path}`, { method, headers: { ...OWN, "CF-Connecting-IP": "1.1.1.1", ...headers }, body: body && JSON.stringify(body) }), env, () => assert.fail("no model call expected"));
+  const set = res.headers.get("Set-Cookie");
+  return { status: res.status, body: await res.json(), set, cookie: set && { Cookie: set.split(";")[0] } };
+};
+const ask = (env, email, headers) => call(env, "POST", "/api/login", { email }, headers);
+const verify = (env, email, code, headers) => call(env, "POST", "/api/login/verify", { email, code }, headers);
+const lastCode = (env) => env.mails.at(-1).subject.match(/\d{6}/)[0];
+const wrong = (code) => String((Number(code) + 1) % 1e6).padStart(6, "0");
+const signIn = async (env, email) => {
+  assert.equal((await ask(env, email)).status, 200);
+  const res = await verify(env, email, lastCode(env));
+  assert.equal(res.status, 200);
+  return res.cookie;
+};
+const count = (env, table) => env.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+const me = (env, headers) => call(env, "GET", "/api/me", undefined, headers);
+
+test("login: mail, code, cookie, /api/me; the second sign-in of an address is the same house", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const sent = await ask(env, "  Ana@X.com ");
+  assert.deepEqual([sent.status, sent.body, sent.set], [200, {}, null]);
+  const [mail] = env.mails;
+  const code = lastCode(env);
+  assert.deepEqual([mail.to, mail.from], [ANA, { email: "hola@mihornero.com", name: "Hornero" }]);
+  for (const part of [mail.subject, mail.text, mail.html]) assert.ok(part.includes(code));
+  assert.equal(count(env, "users"), 0); // asking creates nothing
+
+  const ok = await verify(env, "ANA@x.com", code);
+  assert.deepEqual([ok.status, ok.body], [200, {}]);
+  assert.match(ok.set, /^__Host-hornero=[\w-]{43}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=15552000$/);
+  assert.deepEqual((await me(env, ok.cookie)).body, { email: ANA, house: 2 });
+  assert.deepEqual({ ...env.db.prepare("SELECT id, personal FROM houses WHERE id = 2").get() }, { id: 2, personal: 0 });
+  assert.equal((await me(env)).status, 401);
+
+  const again = await signIn(env, ANA);
+  assert.notEqual(again.Cookie, ok.cookie.Cookie);
+  assert.deepEqual((await me(env, again)).body, { email: ANA, house: 2 });
+  assert.deepEqual([count(env, "houses"), count(env, "users"), count(env, "sessions")], [2, 1, 2]);
+});
+
+test("login: only hashes are stored, and nothing is logged", async (t) => {
+  clock(t);
+  const logged = [];
+  for (const k of ["log", "error", "warn", "info"]) t.mock.method(console, k, (...a) => logged.push(a.join(" ")));
+  const env = fakeEnv();
+  await ask(env, ANA);
+  const code = lastCode(env);
+  const dump = () => JSON.stringify(["login_codes", "login_counts", "sessions", "users"].map((tb) => env.db.prepare(`SELECT * FROM ${tb}`).all()));
+  assert.ok(!dump().includes(code));
+  for (const plain of [code, `code:${ANA}:${code}`, ANA + code]) assert.ok(!dump().includes(createHash("sha256").update(plain).digest("base64url")));
+  const { cookie } = await verify(env, ANA, code);
+  const token = cookie.Cookie.split("=")[1];
+  assert.ok(!dump().includes(token) && !dump().includes("1.1.1.1"));
+  assert.equal(env.db.prepare("SELECT token_hash FROM sessions").get().token_hash, createHash("sha256").update(token).digest("base64url"));
+  env.EMAIL.send = async () => { throw Object.assign(new Error(`bad address ${BETO}`), { code: "E_DELIVERY_FAILED" }); };
+  assert.equal((await ask(env, BETO)).status, 502);
+  env.DB.prepare = () => { throw new Error(`failed for ${ANA} ${code} ${token}`); };
+  assert.equal((await me(env, cookie)).status, 500);
+  assert.ok(logged.length >= 2);
+  for (const secret of [ANA, BETO, code, token]) assert.ok(!logged.join("\n").includes(secret), logged.join("\n"));
+});
+
+test("login: a code works once, for ten minutes, for its address, and only the last one sent", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  await ask(env, ANA);
+  const first = lastCode(env);
+  const bad = await verify(env, BETO, first);
+  assert.equal(bad.status, 400);
+  await ask(env, ANA);
+  const second = lastCode(env);
+  if (second !== first) assert.equal((await verify(env, ANA, first)).status, 400); // replaced
+  assert.equal((await verify(env, ANA, second)).status, 200);
+  const replay = await verify(env, ANA, second);
+  assert.deepEqual([replay.status, replay.set, replay.body], [400, null, bad.body]);
+
+  await ask(env, ANA);
+  t.mock.timers.setTime(NOW + 10 * MINUTE);
+  const late = await verify(env, ANA, lastCode(env));
+  assert.deepEqual([late.status, late.body], [400, bad.body]); // same words as a wrong one
+  await ask(env, ANA);
+  t.mock.timers.setTime(NOW + 20 * MINUTE - 1);
+  assert.equal((await verify(env, ANA, lastCode(env))).status, 200);
+  for (const code of [undefined, "", "12345", "1234567", "12345a", " 12345", {}]) assert.equal((await verify(env, ANA, code)).status, 400);
+});
+
+test("login: five tries per code, also when they arrive together; the sixth fails with the right code", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  await ask(env, ANA);
+  let code = lastCode(env);
+  for (let i = 0; i < 4; i++) assert.equal((await verify(env, ANA, wrong(code))).status, 400);
+  assert.equal((await verify(env, ANA, code)).status, 200); // the fifth
+  await ask(env, ANA);
+  code = lastCode(env);
+  await Promise.all(Array.from({ length: 5 }, () => verify(env, ANA, wrong(code))));
+  assert.equal((await verify(env, ANA, code)).status, 400);
+  await ask(env, ANA);
+  assert.equal((await verify(env, ANA, lastCode(env))).status, 200); // a new code starts again
+});
+
+test("login: simultaneous verifies leave one house, one user and one session", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  await ask(env, ANA);
+  const code = lastCode(env);
+  const all = await Promise.all(Array.from({ length: 4 }, () => verify(env, ANA, code)));
+  assert.deepEqual(all.map((r) => r.status).sort(), [200, 400, 400, 400]);
+  assert.deepEqual([count(env, "houses"), count(env, "users"), count(env, "sessions")], [2, 1, 1]);
+  // Two new addresses at once: a house each.
+  await ask(env, BETO);
+  const beto = lastCode(env);
+  await ask(env, "caro@x.com");
+  const two = await Promise.all([verify(env, BETO, beto), verify(env, "caro@x.com", lastCode(env))]);
+  const houses = await Promise.all(two.map(async (r) => (await me(env, r.cookie)).body.house));
+  assert.deepEqual(houses.sort(), [3, 4]);
+  // A step that fails takes the house back with it, and leaves the code to try again.
+  await ask(env, "dani@x.com");
+  env.db.exec("CREATE TRIGGER broken BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'x'); END");
+  assert.equal((await verify(env, "dani@x.com", lastCode(env))).status, 500);
+  assert.deepEqual([count(env, "houses"), count(env, "users")], [4, 3]);
+  env.db.exec("DROP TRIGGER broken");
+  assert.equal((await verify(env, "dani@x.com", lastCode(env))).status, 200);
+});
+
+test("login: asking answers the same, with the same queries, for an address with an account and one without", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  await signIn(env, ANA);
+  const seen = [];
+  for (const email of [ANA, BETO]) {
+    env.sql.length = 0;
+    const { status, body, set } = await ask(env, email);
+    seen.push({ status, body, set, sql: [...env.sql] });
+  }
+  assert.deepEqual(seen[0], seen[1]);
+  assert.doesNotMatch(seen[0].sql.join(" "), /users/);
+  // Nor does a wrong code tell.
+  const [a, b] = [await verify(env, ANA, "x"), await verify(env, "nadie@x.com", "000000")];
+  assert.deepEqual([a.status, a.body], [b.status, b.body]);
+});
+
+test("login: what is not an address is a 400, before any mail or query", async () => {
+  const env = fakeEnv();
+  for (const email of [undefined, null, 7, "", "ana", "ana@x", "a b@x.com", "ana@x.com,beto@x.com", "ana@x.com\nBcc: b@x.com", "<ana@x.com>", "аna@x.com", "a".repeat(250) + "@x.com"]) {
+    const res = await ask(env, email);
+    assert.equal(res.status, 400, String(email));
+    assert.equal(typeof res.body.error, "string");
+  }
+  assert.deepEqual([env.sql, env.mails], [[], []]);
+  assert.equal(emailOf(" Ana+1@Sub.X.com "), "ana+1@sub.x.com");
+});
+
+test("login: sending is limited per address and per IP, and opens again when the time passes", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const ip = (n) => ({ "CF-Connecting-IP": `2.2.2.${n}` });
+  for (let i = 0; i < 10; i++) assert.equal((await ask(env, ANA, ip(i))).status, 200);
+  const over = await ask(env, ANA, ip(99));
+  assert.equal(over.status, 429);
+  assert.equal(typeof over.body.error, "string");
+  assert.equal(env.mails.length, 10);
+  t.mock.timers.setTime(NOW + DAY);
+  assert.equal((await ask(env, ANA)).status, 200);
+
+  env.mails.length = 0;
+  const v6 = (n) => ({ "CF-Connecting-IP": `2001:db8:1:2:${n}::1` }); // one customer's /64
+  const all = await Promise.all(Array.from({ length: 40 }, (_, i) => ask(env, `p${i}@x.com`, v6(i + 1))));
+  assert.equal(all.filter((r) => r.status === 200).length, 30);
+  assert.equal(env.mails.length, 30);
+  assert.equal((await ask(env, "q@x.com", { "CF-Connecting-IP": "2001:db8:1:3::1" })).status, 200);
+  t.mock.timers.setTime(NOW + DAY + HOUR);
+  assert.equal((await ask(env, "q@x.com", v6(1))).status, 200);
+});
+
+test("login: new codes do not buy more guesses: tries are limited per address and per IP too", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const ip = (n) => ({ "CF-Connecting-IP": `3.3.3.${n}` });
+  let code;
+  for (let c = 0; c < 6; c++) {
+    await ask(env, ANA, ip(c));
+    code = lastCode(env);
+    for (let i = 0; i < 5; i++) assert.equal((await verify(env, ANA, wrong(code), ip(c))).status, 400);
+  }
+  await ask(env, ANA, ip(7));
+  assert.equal((await verify(env, ANA, lastCode(env), ip(7))).status, 429); // the 31st of the day, though right
+  assert.equal(count(env, "sessions"), 0);
+  // Guessing at an address with no live code does not use up its tries.
+  for (let i = 0; i < 40; i++) assert.equal((await verify(env, BETO, "000000", ip(50))).status, 400);
+  await ask(env, BETO);
+  assert.equal((await verify(env, BETO, lastCode(env))).status, 200);
+  for (let i = 0; i < 100; i++) await verify(env, `p${i}@x.com`, "000000", ip(60));
+  assert.equal((await verify(env, "z@x.com", "000000", ip(60))).status, 429);
+});
+
+test("login: with no mail binding, no secret or a mail that fails it is a 502 and no code is stored", async (t) => {
+  clock(t);
+  t.mock.method(console, "error", () => {});
+  for (const missing of ["EMAIL", "LOGIN_SECRET"]) {
+    const env = fakeEnv();
+    delete env[missing];
+    const res = await ask(env, ANA);
+    assert.equal(res.status, 502);
+    assert.equal(typeof res.body.error, "string");
+    assert.deepEqual([env.sql, env.mails], [[], []]);
+    assert.equal((await verify(env, ANA, "123456")).status, 400);
+  }
+  const env = fakeEnv();
+  await ask(env, ANA);
+  const { send } = env.EMAIL;
+  env.EMAIL.send = async () => { throw Object.assign(new Error("x"), { code: "E_DAILY_LIMIT_EXCEEDED" }); };
+  assert.equal((await ask(env, BETO)).status, 502);
+  assert.equal(count(env, "login_codes"), 1);
+  assert.equal((await ask(env, ANA)).status, 502);
+  env.EMAIL.send = send;
+  assert.equal((await verify(env, ANA, lastCode(env))).status, 200); // the one that did arrive still works
+});
+
+test("logout: the session is gone, so the old cookie is too; other sessions stay", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const phone = await signIn(env, ANA), tablet = await signIn(env, ANA);
+  const out = await call(env, "POST", "/api/logout", undefined, phone);
+  assert.deepEqual([out.status, out.body], [200, {}]);
+  assert.match(out.set, /^__Host-hornero=; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0$/);
+  assert.equal((await me(env, phone)).status, 401);
+  assert.equal((await me(env, tablet)).status, 200);
+  assert.equal(count(env, "sessions"), 1);
+  assert.equal((await call(env, "POST", "/api/logout")).status, 200); // signed out already
+});
+
+test("session: extended at most once a week, with no write in between, and it expires", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const cookie = await signIn(env, ANA);
+  const writes = () => env.sql.splice(0).filter((q) => !/^SELECT/.test(q)).length;
+  writes();
+  for (const at of [0, DAY, 7 * DAY - 1]) {
+    t.mock.timers.setTime(NOW + at);
+    const res = await me(env, cookie);
+    assert.deepEqual([res.status, res.set, writes()], [200, null, 0]);
+  }
+  t.mock.timers.setTime(NOW + 7 * DAY);
+  const renewed = await me(env, cookie);
+  assert.deepEqual(renewed.cookie, cookie); // same token, new life
+  assert.match(renewed.set, /Max-Age=15552000$/);
+  assert.equal(writes(), 1);
+  assert.deepEqual([(await me(env, cookie)).set, writes()], [null, 0]);
+  t.mock.timers.setTime(NOW + 187 * DAY - 1);
+  assert.equal((await me(env, cookie)).status, 200); // renewed here again
+  t.mock.timers.setTime(NOW + 187 * DAY - 1 + 180 * DAY);
+  assert.equal((await me(env, cookie)).status, 401);
+});
+
+test("cross-site: a request that changes something is refused, with the cookie and on the sign-in routes", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const cookie = await signIn(env, ANA);
+  await ask(env, ANA);
+  const code = lastCode(env);
+  const before = [count(env, "sessions"), env.mails.length];
+  const foreign = [
+    { "Sec-Fetch-Site": "cross-site", Origin: "https://evil.com" },
+    { "Sec-Fetch-Site": "same-site", Origin: "http://evil.x" },
+    { "Sec-Fetch-Site": "none" },
+    { "Sec-Fetch-Site": "", Origin: "https://evil.com" },
+    { "Sec-Fetch-Site": "", Origin: "null" },
+    { "Sec-Fetch-Site": "" }, // says nothing
+  ];
+  for (const from of foreign) {
+    for (const [method, path, body] of [
+      ["POST", "/api/login", { email: BETO }],
+      ["POST", "/api/login/verify", { email: ANA, code }],
+      ["POST", "/api/logout"],
+      ["POST", "/api/memory", { lines: [] }],
+      ["DELETE", "/api/history/1"],
+    ]) {
+      const res = await call(env, method, path, body, { ...cookie, ...from });
+      assert.deepEqual([res.status, res.set], [403, null], `${path} ${JSON.stringify(from)}`);
+    }
+  }
+  assert.deepEqual([count(env, "sessions"), env.mails.length], before);
+  assert.equal((await me(env, { ...cookie, ...foreign[0] })).status, 200); // reading changes nothing, and the page can't see it
+  // A browser without Sec-Fetch-Site is known by its Origin.
+  assert.equal((await call(env, "DELETE", "/api/history/1", undefined, { ...cookie, "Sec-Fetch-Site": "", Origin: "http://x" })).status, 404);
+  // The household's phones send the code, which no other page has: as before.
+  assert.equal((await call(env, "DELETE", "/api/history/1", undefined, { "X-Hornero-Code": CODE, ...foreign[0] })).status, 404);
+});
+
+test("two accounts, through their cookies: neither sees, changes or deletes what the other has", async (t) => {
+  clock(t);
+  const env = fakeEnv();
+  const ana = await signIn(env, ANA), beto = await signIn(env, BETO);
+  const plan = { dish: "Pan", assumption: "", steps: [{ program: "P01", purpose: "Cocción", temp_c: 200, minutes: 40, position: "B", preheat_min: 10, accessory: "", note: "" }], tip: "" };
+  const day = { idea: { id: null, dish: "Pan", plan, recipe: { servings: "4", ingredients: [], steps: [] }, recipe_src: "sonnet" }, slots: {} };
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (0, '2026-12-10', ?, 0)").run(JSON.stringify(day));
+  const saved = await call(env, "POST", "/api/today/save", { day: "2026-12-10" }, ana);
+  assert.equal(saved.status, 200);
+  const list = async (who) => (await call(env, "GET", "/api/history", undefined, who)).body.map((r) => r.id);
+  assert.deepEqual([await list(ana), await list(beto), await list({ "X-Hornero-Code": CODE })], [[saved.body.id], [], []]);
+  for (const who of [beto, { "X-Hornero-Code": CODE }]) {
+    assert.equal((await call(env, "POST", `/api/history/${saved.body.id}`, { favorite: false }, who)).status, 404);
+    assert.equal((await call(env, "DELETE", `/api/history/${saved.body.id}`, undefined, who)).status, 404);
+  }
+  assert.deepEqual(await list(ana), [saved.body.id]);
+  for (const who of [ana, beto, { "X-Hornero-Code": CODE }]) await call(env, "GET", "/api/cook", undefined, who);
+  assert.equal(new Set(env.timers).size, 3);
+});
+
+test("the household's code: it alone decides, as before, and works with migration 0012 not applied", async (t) => {
+  clock(t);
+  const env = fakeEnv(files.filter((f) => f < "0012"));
+  const house = { "X-Hornero-Code": CODE };
+  const bare = { "Sec-Fetch-Site": "" }; // what a request says about its page is not looked at
+  assert.deepEqual((await me(env, { ...house, ...bare })).body, { email: null, house: 1 });
+  assert.equal((await call(env, "GET", "/api/history", undefined, house)).status, 200);
+  assert.equal((await call(env, "POST", "/api/memory", { lines: [], base: [] }, { ...house, ...bare })).status, 200);
+  assert.doesNotMatch(env.sql.join(" "), /users|sessions|login_/);
+  const bad = await me(env, { "X-Hornero-Code": "nope" });
+  assert.deepEqual([bad.status, bad.body], [401, { error: "Código incorrecto." }]);
+
+  const full = fakeEnv();
+  const ana = await signIn(full, ANA);
+  assert.equal((await me(full, { ...ana, ...house })).body.house, 1);
+  for (const code of ["nope", ""]) assert.equal((await me(full, { ...ana, "X-Hornero-Code": code })).status, 401);
+  // The gate counts sign-in too, before anything else.
+  full.GATE_LIMIT = { limit: async () => ({ success: false }) };
+  full.sql.length = 0;
+  for (const path of ["/api/login", "/api/login/verify", "/api/logout"]) assert.equal((await call(full, "POST", path, { email: ANA, code: "000000" })).status, 429);
+  assert.deepEqual(full.sql, []);
+});
+
+test("newCode: six digits, and a draw past the last whole million is drawn again", () => {
+  const draws = (...list) => (a) => ((a[0] = list.shift()), a);
+  assert.equal(newCode(draws(7)), "000007");
+  assert.equal(newCode(draws(4_293_999_999)), "999999");
+  assert.equal(newCode(draws(4_294_000_000, 2 ** 32 - 1, 42)), "000042");
+  for (let i = 0; i < 200; i++) assert.match(newCode(), /^\d{6}$/);
+});
+
+test("sweep: the 08:00 run removes what expired and nothing else, last, and its failure is only logged", async (t) => {
+  clock(t);
+  const errors = [];
+  t.mock.method(console, "error", (...a) => errors.push(a.join(" ")));
+  const env = fakeEnv();
+  const old = await signIn(env, ANA);
+  await ask(env, BETO);
+  t.mock.timers.setTime(NOW + 180 * DAY);
+  const live = await signIn(env, BETO);
+  await ask(env, ANA);
+  await sweep(env);
+  assert.deepEqual([count(env, "sessions"), count(env, "login_codes"), count(env, "users"), count(env, "houses")], [1, 1, 2, 3]);
+  assert.equal(env.db.prepare("SELECT MIN(resets_at) > ? AS later FROM login_counts").get(Date.now()).later, 1);
+  assert.deepEqual([(await me(env, old)).status, (await me(env, live)).status], [401, 200]);
+
+  // Through the trigger: nothing to summarize and the days already made, so only the clean-up writes.
+  t.mock.timers.setTime(NOW + 400 * DAY);
+  const at = Date.parse(new Date().toISOString().slice(0, 10) + "T08:00:00Z");
+  const day = new Date(at).toISOString().slice(0, 10);
+  for (const house of [0, 1]) env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (?, ?, '{}', 0)").run(house, day);
+  const noModel = () => assert.fail("no model call expected");
+  const { batch } = env.DB;
+  env.DB.batch = async () => { throw new Error("no such table"); };
+  await scheduled(at, env, noModel);
+  assert.equal(count(env, "sessions"), 1);
+  assert.deepEqual(errors, ["sweep error Error"]);
+  env.DB.batch = batch;
+  env.sql.length = 0;
+  await scheduled(at, env, noModel);
+  assert.deepEqual([count(env, "sessions"), count(env, "login_codes"), count(env, "login_counts")], [0, 0, 0]);
+  assert.match(env.sql.at(-1), /DELETE FROM sessions/);
+  // A day that can't be made fails the run as before, and the clean-up still happens.
+  env.db.exec("DELETE FROM house_daily");
+  env.db.prepare("INSERT INTO login_counts (key, n, resets_at) VALUES ('k', 1, 1)").run();
+  await assert.rejects(scheduled(at, env, () => ({ beta: { messages: { create: async () => { throw new Error("down"); } } } })));
+  assert.equal(count(env, "login_counts"), 0);
+});
+
+test("migration 0012: over a database in use every row stays, and the code before it finds its tables as they were", () => {
+  const db = new DatabaseSync(":memory:");
+  migrate(db, files.filter((f) => f < "0012"));
+  db.exec("INSERT INTO houses (personal) VALUES (0)");
+  db.exec("INSERT INTO history (house_id, dish, plan, dish_key, quantity_key) VALUES (1, 'Pan', '{}', 'pan', ''), (2, 'Tarta', '{}', 'tarta', '')");
+  db.exec("INSERT INTO house_settings (house_id, name, value) VALUES (1, 'daily_hour', '7')");
+  db.exec("INSERT INTO push_subs (house_id, endpoint, p256dh, auth, created_at) VALUES (2, 'https://p/a', 'k', 's', 8)");
+  const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+  const rows = () => tables.filter((x) => /^CREATE TABLE/.test(x.sql)).map((x) => db.prepare(`SELECT * FROM ${x.name}`).all());
+  const before = rows();
+  migrate(db, files.filter((f) => f.startsWith("0012")));
+  assert.deepEqual(rows(), before);
+  const after = new Map(db.prepare("SELECT name, sql FROM sqlite_master").all().map((x) => [x.name, x.sql]));
+  for (const { name, sql } of tables) assert.equal(after.get(name), sql);
+});

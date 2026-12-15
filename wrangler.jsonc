@@ -29,6 +29,13 @@
   // Web Push (src/push.js). The key pair is the secret VAPID_PRIVATE_KEY (scripts/vapid.mjs); without it there are no pushes.
   // The subject is how a push service reaches whoever sends: the app's own URL, no personal address.
   "vars": { "VAPID_SUBJECT": "https://hornero.hornero-jyb.workers.dev" },
+  // Sign-in codes by email (src/login.js). Commented out on purpose: without it /api/login answers 502 and nobody new can sign up,
+  // which is how it stays until AI use is capped per account. mihornero.com is already enabled for sending
+  // (`npx wrangler email sending list` shows it). To open sign-up:
+  // 1. Workers Paid: the free plan only mails addresses verified in the account.
+  // 2. Migration 0012 applied, and the secret that signs the codes: openssl rand -base64 32 | npx wrangler secret put LOGIN_SECRET
+  // 3. Uncomment the line below and deploy.
+  // "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hola@mihornero.com"] }],
   "d1_databases": [
     {
       "binding": "DB",

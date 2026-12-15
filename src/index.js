@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { pushAll, vapidJwk, publicKey, unb64u } from "./push.js";
 import { ACTIONS } from "./cook.js";
+import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, NO_COOKIE } from "./login.js";
 import { SYSTEM_PROMPT, RESPONSE_SCHEMA, TIME_MAX, TEMP_MIN, TEMP_MAX, PIZZERA_MAX, cleanPlan, stepReminders, RECIPE_PROMPT, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, DAILY_PROMPT, DAILY_SCHEMA, MEMORY_PROMPT, MEMORY_SCHEMA, IDEAS_PROMPT, IDEAS_SCHEMA } from "./oven.js";
 
 const json = (data, status = 200) => Response.json(data, { status });
@@ -918,7 +919,11 @@ export async function scheduled(scheduledTime, env, makeClient) {
     () => null,
     (err) => (console.error("memory error", err?.name), err) // the message can quote history; the status is in "anthropic error"
   );
-  await cron(scheduledTime, env, makeClient);
+  try {
+    await cron(scheduledTime, env, makeClient);
+  } finally {
+    await sweep(env); // last, and it never throws
+  }
   if (mem) throw new Error("memory failed"); // shows as failed in the Cron Events log; the original can quote their data
 }
 
@@ -1119,55 +1124,94 @@ const TOO_MANY = "Demasiados pedidos seguidos. Esperá un minuto y probá de nue
 
 const makeAnthropic = (e) => new Anthropic({ apiKey: e.ANTHROPIC_API_KEY, timeout: 50_000, maxRetries: 0 }); // one attempt: a retry bills twice and can outlast the page's 60 s abort
 
-// The house a request acts for, or null. The household's shared code is house 1.
-const houseOf = async (request, env) => ((await sameSecret(request.headers.get("X-Hornero-Code"), env.HORNERO_CODE)) ? 1 : null);
+// Who a request acts for: { house, email }, or the Response that refuses it. The household's shared code is house 1, has no
+// email, and when sent decides alone: its phones never touch the accounts' tables.
+async function houseOf(request, env) {
+  const code = request.headers.get("X-Hornero-Code");
+  if (code !== null) return (await sameSecret(code, env.HORNERO_CODE)) ? { house: 1, email: null } : fail(401, "Código incorrecto.");
+  const who = await sessionOf(request, env);
+  // A house's id and nothing else: 0 owns the shared idea, and any other value would open a timer of its own.
+  if (!who || !Number.isInteger(who.house) || who.house < 1) return fail(401, "Entrá con tu email.");
+  // The browser sends the cookie whatever page asks; the code's header, only our own page can.
+  return ownPage(request) ? who : fail(403, FOREIGN);
+}
+const FOREIGN = "Pedido rechazado. Abrí Hornero y probá de nuevo.";
+const withCookie = (res, cookie) => (res.headers.append("Set-Cookie", cookie), res);
 
-// `resolve` is a seam for the tests, which act as a second house: the Worker never passes it.
-export async function handle(request, env, makeClient = makeAnthropic, ctx, resolve = houseOf) {
+// POST /api/login, /api/login/verify and /api/logout: before anyone is signed in.
+async function signIn(request, env, pathname, ip) {
+  // A foreign page must not sign anyone out, nor into an account of its own.
+  if (!ownPage(request)) return fail(403, FOREIGN);
+  if (pathname === "/api/logout") {
+    await endSession(request, env);
+    return withCookie(json({}), NO_COOKIE);
+  }
+  const body = await readBody(request, 1000);
+  if (body instanceof Response) return body;
+  const email = emailOf(body.email);
+  if (!email) return fail(400, "Revisá el email.");
+  if (pathname === "/api/login") {
+    const sent = await sendCode(env, email, ip);
+    if (sent === "busy") return fail(429, TOO_MANY_CODES);
+    return sent === "sent" ? json({}) : fail(502, "No pudimos mandarte el código. Probá de nuevo en un rato.");
+  }
+  const cookie = /^\d{6}$/.test(body.code) ? await useCode(env, email, body.code, ip) : null;
+  if (cookie === "busy") return fail(429, TOO_MANY_CODES);
+  return cookie ? withCookie(json({}), cookie) : fail(400, "El código no es correcto o ya venció. Revisalo o pedí uno nuevo.");
+}
+const TOO_MANY_CODES = "Demasiados intentos. Probá de nuevo más tarde.";
+
+export async function handle(request, env, makeClient = makeAnthropic, ctx) {
   try {
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith("/api/")) return fail(404, "No encontrado.");
     // Counted before the compare, so a right guess waits too; per address, sized above a house's normal use.
-    if (!(await allowed(env.GATE_LIMIT, request.headers.get("CF-Connecting-IP") ?? "unknown"))) return fail(429, TOO_MANY);
-    const house = await resolve(request, env);
-    // A house's id and nothing else: 0 owns the shared idea, and any other value would open a timer of its own.
-    if (!Number.isInteger(house) || house < 1) return fail(401, "Código incorrecto.");
-
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    if (!(await allowed(env.GATE_LIMIT, ip))) return fail(429, TOO_MANY);
     // `return await` so a rejected handler lands in the catch below.
-    const { method } = request;
-    const model =
-      method === "POST" && (pathname === "/api/suggest" || pathname === "/api/ideas" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
-    if (model && !(await allowed(env.MODEL_LIMIT, `model:${house}`))) return fail(429, TOO_MANY); // one key per house: its phones share one allowance
-    if (pathname === "/api/suggest" && method === "POST") return await suggest(request, env, house, makeClient);
-    if (pathname === "/api/ideas" && method === "POST") return await fridgeIdeas(request, env, house, makeClient);
-    if (pathname === "/api/history" && method === "GET") return await listHistory(env, house);
-    if (pathname === "/api/history" && method === "POST") return await addRecipe(request, env, house, makeClient);
-    if (pathname === "/api/recipe/read" && method === "POST") return await readRecipe(request, env, makeClient);
-    if (pathname === "/api/today" && method === "GET") return await getToday(env, house, makeClient, ctx);
-    if (pathname === "/api/today/save" && method === "POST") return await saveToday(request, env, house);
-    if (pathname === "/api/memory" && method === "GET") return await getMemory(env, house);
-    if (pathname === "/api/memory" && (method === "POST" || method === "PUT")) return await saveMemory(request, env, house);
-    const recipeMatch = pathname.match(/^\/api\/history\/(\d{1,15})\/recipe$/);
-    if (recipeMatch && method === "POST") return await rowRecipe(env, house, makeClient, Number(recipeMatch[1]), ctx);
-    const match = pathname.match(/^\/api\/history\/(\d{1,15})$/);
-    if (match && method === "POST") return await updateHistory(request, env, house, Number(match[1]), makeClient, ctx);
-    if (match && method === "DELETE") return await deleteHistory(env, house, Number(match[1]));
-    if (pathname === "/api/cook" && method === "GET") return cookJson(await cookStub(env, house).view());
-    if (pathname === "/api/cook" && method === "POST") return await startCook(request, env, house);
-    if (pathname === "/api/cook/act" && method === "POST") return await actCook(request, env, house);
-    if (pathname === "/api/push" && method === "GET") return await getPush(env, house);
-    if (pathname === "/api/push/sub" && method === "POST") return await savePush(request, env, house);
-    if (pathname === "/api/push/sub" && method === "DELETE") return await deletePush(request, env, house);
-    if (pathname === "/api/push/settings" && method === "POST") return await setPush(request, env, house);
-    if (pathname === "/api/push/test" && method === "POST") {
-      if (!(await allowed(env.MODEL_LIMIT, `push:${house}`))) return fail(429, TOO_MANY); // its own key: test pushes never cost a model call
-      return await testPush(request, env, house);
-    }
-    return fail(404, "No encontrado.");
+    if (request.method === "POST" && /^\/api\/(login|login\/verify|logout)$/.test(pathname)) return await signIn(request, env, pathname, ip);
+    const who = await houseOf(request, env);
+    if (who instanceof Response) return who;
+    const res = await route(request, env, pathname, who, makeClient, ctx);
+    return who.cookie ? withCookie(res, who.cookie) : res;
   } catch (err) {
     console.error("unhandled", err?.name); // the message can quote request data
     return fail(500, "Algo falló. Probá de nuevo.");
   }
+}
+
+async function route(request, env, pathname, { house, email }, makeClient, ctx) {
+  const { method } = request;
+  if (pathname === "/api/me" && method === "GET") return json({ email, house });
+  const model =
+    method === "POST" && (pathname === "/api/suggest" || pathname === "/api/ideas" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
+  if (model && !(await allowed(env.MODEL_LIMIT, `model:${house}`))) return fail(429, TOO_MANY); // one key per house: its phones share one allowance
+  if (pathname === "/api/suggest" && method === "POST") return await suggest(request, env, house, makeClient);
+  if (pathname === "/api/ideas" && method === "POST") return await fridgeIdeas(request, env, house, makeClient);
+  if (pathname === "/api/history" && method === "GET") return await listHistory(env, house);
+  if (pathname === "/api/history" && method === "POST") return await addRecipe(request, env, house, makeClient);
+  if (pathname === "/api/recipe/read" && method === "POST") return await readRecipe(request, env, makeClient);
+  if (pathname === "/api/today" && method === "GET") return await getToday(env, house, makeClient, ctx);
+  if (pathname === "/api/today/save" && method === "POST") return await saveToday(request, env, house);
+  if (pathname === "/api/memory" && method === "GET") return await getMemory(env, house);
+  if (pathname === "/api/memory" && (method === "POST" || method === "PUT")) return await saveMemory(request, env, house);
+  const recipeMatch = pathname.match(/^\/api\/history\/(\d{1,15})\/recipe$/);
+  if (recipeMatch && method === "POST") return await rowRecipe(env, house, makeClient, Number(recipeMatch[1]), ctx);
+  const match = pathname.match(/^\/api\/history\/(\d{1,15})$/);
+  if (match && method === "POST") return await updateHistory(request, env, house, Number(match[1]), makeClient, ctx);
+  if (match && method === "DELETE") return await deleteHistory(env, house, Number(match[1]));
+  if (pathname === "/api/cook" && method === "GET") return cookJson(await cookStub(env, house).view());
+  if (pathname === "/api/cook" && method === "POST") return await startCook(request, env, house);
+  if (pathname === "/api/cook/act" && method === "POST") return await actCook(request, env, house);
+  if (pathname === "/api/push" && method === "GET") return await getPush(env, house);
+  if (pathname === "/api/push/sub" && method === "POST") return await savePush(request, env, house);
+  if (pathname === "/api/push/sub" && method === "DELETE") return await deletePush(request, env, house);
+  if (pathname === "/api/push/settings" && method === "POST") return await setPush(request, env, house);
+  if (pathname === "/api/push/test" && method === "POST") {
+    if (!(await allowed(env.MODEL_LIMIT, `push:${house}`))) return fail(429, TOO_MANY); // its own key: test pushes never cost a model call
+    return await testPush(request, env, house);
+  }
+  return fail(404, "No encontrado.");
 }
 
 export default {

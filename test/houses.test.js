@@ -1,6 +1,7 @@
 // Houses (migration 0011): the migration itself, and that no route, push or timer of one house reaches another.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle, cron, dailyPush, remember } from "../src/index.js";
@@ -77,7 +78,17 @@ async function fakeEnv() {
     rows: () => st.all(...args),
     run: async () => ({ success: true, meta: { changes: st.run(...args).changes } }),
   });
-  const batch = async (list) => list.map((s) => ({ results: s.rows() }));
+  const batch = async (list) => {
+    db.exec("BEGIN");
+    try {
+      const out = list.map((s) => ({ results: s.rows() }));
+      db.exec("COMMIT");
+      return out;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  };
   const { privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
   const env = { db, HORNERO_CODE: CODE, VAPID_PRIVATE_KEY: json(await crypto.subtle.exportKey("jwk", privateKey)), DB: { prepare: (sql) => stmt(db.prepare(sql)), batch } };
   const Cook = withCooking(class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } });
@@ -99,11 +110,18 @@ function cookObject(Cook, env) {
   return new Cook({ storage }, env);
 }
 
-// Acts as a house. There is no login yet: the resolver is passed in, which only a test does.
+// Acts as a phone of a house: house 1 with the household's code, any other with the cookie of a user of its own.
 const as = (env, house) => async (method, path, body, make = () => assert.fail("no model call expected")) => {
-  const res = await handle(new Request(`http://x${path}`, { method, body: body === undefined ? undefined : json(body) }), env, make, undefined, async () => house);
+  const headers = house === 1 ? { "X-Hornero-Code": CODE } : { Cookie: `__Host-hornero=${signedIn(env, house)}`, Origin: "http://x" };
+  const res = await handle(new Request(`http://x${path}`, { method, headers, body: body === undefined ? undefined : json(body) }), env, make);
   return { status: res.status, body: await res.json() };
 };
+function signedIn(env, house) {
+  const token = String(house).padStart(43, "0");
+  env.db.prepare("INSERT OR IGNORE INTO users (id, email, house_id) VALUES (?, ?, ?)").run(house, `casa${house}@x.com`, house);
+  env.db.prepare("INSERT OR IGNORE INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(createHash("sha256").update(token).digest("base64url"), house, Number.MAX_SAFE_INTEGER);
+  return token;
+}
 const phone = async (endpoint) => {
   const { publicKey } = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   return { endpoint, keys: { p256dh: b64u(await crypto.subtle.exportKey("raw", publicKey)), auth: b64u(crypto.getRandomValues(new Uint8Array(16))) } };
@@ -156,7 +174,7 @@ async function twoHouses() {
   return { env, a, b, dump };
 }
 
-test("houses: the production resolver gives house 1 for the code and nothing else", async () => {
+test("houses: the code is house 1, and nothing a request says picks another", async () => {
   const { env } = await twoHouses();
   const get = (headers) => handle(new Request("http://x/api/history", { headers }), env);
   assert.equal((await (await get({ "X-Hornero-Code": CODE })).json()).length, 2);
@@ -344,6 +362,7 @@ test("daily push: each house at its hour, once, to its phones; one that fails do
   assert.deepEqual(sent.splice(0).sort(), A_PHONES);
   await at(8);
   assert.deepEqual(sent, []);
+  env.db.exec("DELETE FROM sessions; DELETE FROM users"); // they point at the house
   env.db.prepare("UPDATE houses SET id = 5 WHERE id = 2").run(); // B after the one that fails
   for (const tb of ["push_subs", "house_settings"]) env.db.exec(`UPDATE ${tb} SET house_id = 5 WHERE house_id = 2`);
   const p4 = await phone("https://web.push.apple.com/four");
@@ -379,8 +398,14 @@ test("limits: each house has its own", async (t) => {
 });
 
 test("houses: only an integer from 1 on is a house", async () => {
-  const { env } = await twoHouses();
-  for (const id of [0, -1, 1.5, "1", undefined, null, NaN]) assert.equal((await as(env, id)("GET", "/api/cook")).status, 401, String(id));
+  const { env, b } = await twoHouses();
+  assert.equal((await b("GET", "/api/cook")).status, 200);
+  env.cooks = {};
+  env.db.exec("PRAGMA foreign_keys = OFF");
+  for (const id of [0, -1, 1.5, "x"]) {
+    env.db.prepare("UPDATE users SET house_id = ? WHERE id = 2").run(id);
+    assert.equal((await b("GET", "/api/cook")).status, 401, String(id));
+  }
   assert.deepEqual(Object.keys(env.cooks), []);
 });
 
