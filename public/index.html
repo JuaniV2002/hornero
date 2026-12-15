@@ -380,10 +380,11 @@ li:last-child>.row{border-bottom:0}
 /* Lines of an answer just written by the assistant (writeIn) */
 .write{animation:write .3s ease-out backwards}
 @keyframes write{from{opacity:0;transform:translateY(6px)}}
-.steps{display:grid;gap:14px;margin-top:14px}
+.steps{display:grid;gap:14px;margin:14px 0 0;padding:0}
 .steps li{display:flex;gap:12px;align-items:flex-start}
 .steps li>span:last-child{padding-top:2px}
 .steps svg{width:20px;height:20px;vertical-align:-4px;fill:none;stroke:var(--blue);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.steps svg.dots{stroke-width:3.2}
 .opts{margin-top:14px;padding:2px 14px}
 .opt{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:60px;padding:8px 0;font-weight:700}
 .opt+.opt{border-top:1px solid #DDD2B4}
@@ -638,6 +639,7 @@ li:last-child>.row{border-bottom:0}
     </div>
     <div class="pad book" id="book"></div>
     <button class="quiet" type="button" id="mem-open">Memoria de la cocina</button>
+    <button class="quiet" type="button" id="ins-open" hidden>Instalar Hornero</button>
     <button class="quiet" type="button" id="out" hidden>Cerrar sesión de <span id="out-mail"></span></button>
   </section>
 
@@ -715,15 +717,19 @@ li:last-child>.row{border-bottom:0}
   </button>
 </nav>
 
+<dialog class="sheet" id="install" aria-labelledby="ins-title">
+  <h2 id="ins-title" tabindex="-1">Instalá Hornero</h2>
+  <p>Queda en tu pantalla de inicio, como una app.</p>
+  <div data-install></div>
+  <button class="btn btn-main btn-wide" type="button" id="ins-go">Entendido</button>
+  <button class="quiet" type="button" id="ins-no" data-close hidden>Ahora no</button>
+</dialog>
+
 <dialog class="sheet" id="avisos" aria-labelledby="av-title">
   <h2 id="av-title" tabindex="-1"></h2>
   <div id="av-install" hidden>
-    <p>El iPhone solo deja mandar avisos a las apps que están en la pantalla de inicio. Son tres pasos:</p>
-    <ol class="steps">
-      <li><span class="n">1</span><span>Tocá Compartir <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></svg> en Safari.</span></li>
-      <li><span class="n">2</span><span>Elegí <b>Agregar a inicio</b>.</span></li>
-      <li><span class="n">3</span><span>Abrí Hornero desde el ícono nuevo. Te va a pedir el código de la casa otra vez.</span></li>
-    </ol>
+    <p>Acá los avisos solo llegan a las apps de la pantalla de inicio.</p>
+    <div data-install></div>
     <button class="btn btn-main btn-wide" type="button" data-close>Entendido</button>
     <button class="quiet" type="button" id="av-skip" data-close>Seguir sin avisos</button>
   </div>
@@ -748,7 +754,7 @@ li:last-child>.row{border-bottom:0}
     <button class="quiet" type="button" id="av-off">Desactivar avisos en este teléfono</button>
   </div>
   <div id="av-blocked" hidden>
-    <p>Este teléfono no deja que Hornero mande avisos. Para cambiarlo: Ajustes del iPhone, Notificaciones, Hornero, Permitir notificaciones.</p>
+    <p id="av-blocked-how"></p>
     <button class="btn btn-main btn-wide" type="button" data-close>Listo</button>
   </div>
   <div id="av-nokey" hidden>
@@ -756,7 +762,7 @@ li:last-child>.row{border-bottom:0}
     <button class="btn btn-main btn-wide" type="button" data-close>Listo</button>
   </div>
   <div id="av-unsup" hidden>
-    <p>Hace falta una versión más nueva de iOS. Actualizá el iPhone y volvé a probar. Mientras tanto, el reloj funciona con la app abierta.</p>
+    <p id="av-unsup-how"></p>
     <button class="btn btn-main btn-wide" type="button" data-close>Listo</button>
   </div>
 </dialog>
@@ -856,7 +862,7 @@ const CACHE = 'hornero_history'; // last history, so the notebook paints before 
 const TODAY = 'hornero_today'; // last day of ideas, painted at once while it is still that day
 const WHO = 'hornero_email';   // the email signed in on this phone; phones with the house code have none
 const FLASH = 'hornero_flash'; // why the page reloaded to the gate ('house' | 'mail'), read once
-const DEMO= new URLSearchParams(location.search).has('demo');
+const DEMO = new URLSearchParams(location.search).has('demo');
 let launch = new URLSearchParams(location.search).get('v'); // ?v=today from the push, read once after the gate
 if (launch) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
 const $ = (id) => document.getElementById(id);
@@ -2497,12 +2503,12 @@ function loadPushKey() {
 
 function avPanel() {
   if (DEMO_AV) return DEMO_AV;
-  if (!pushable()) return standalone() ? 'unsup' : 'install';
+  if (!pushable()) return IOS && !standalone() ? 'install' : 'unsup'; // only the iPhone gets push by installing
   if (pushKey === null) return 'nokey';
   const p = DEMO ? (pushOn ? 'granted' : 'default') : Notification.permission;
   return p === 'denied' ? 'blocked' : p === 'granted' && pushOn ? 'set' : 'ask';
 }
-const AV_TITLES = { install: 'Primero, Hornero a la pantalla de inicio', ask: '¿Te aviso?', set: 'Avisos', blocked: 'Avisos bloqueados', unsup: 'Este iPhone no recibe avisos', nokey: 'Avisos' };
+const AV_TITLES = { install: 'Primero, Hornero a la pantalla de inicio', ask: '¿Te aviso?', set: 'Avisos', blocked: 'Avisos bloqueados', unsup: 'Acá no llegan avisos', nokey: 'Avisos' };
 function avShow(p, settings) {
   for (const k of Object.keys(AV_TITLES)) $('av-' + k).hidden = k !== p;
   $('av-title').textContent = AV_TITLES[p];
@@ -2522,11 +2528,13 @@ function openAvisos(fromStart) {
   return new Promise((r) => (avDone = r));
 }
 $('avisos').addEventListener('close', () => { const r = avDone; avDone = null; avFromStart = false; if (r) r(); });
-$('avisos').addEventListener('click', (e) => { // a tap on the backdrop closes it
-  const r = e.currentTarget.getBoundingClientRect();
-  if (e.target === e.currentTarget && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right)) e.currentTarget.close();
-});
-for (const b of document.querySelectorAll('#avisos [data-close]')) b.addEventListener('click', () => $('avisos').close());
+for (const d of document.querySelectorAll('.sheet')) {
+  d.addEventListener('click', (e) => { // a tap on the backdrop closes it
+    const r = d.getBoundingClientRect();
+    if (e.target === d && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right)) d.close();
+  });
+  for (const b of d.querySelectorAll('[data-close]')) b.addEventListener('click', () => d.close());
+}
 $('bell').addEventListener('click', () => openAvisos(false));
 $('bell').addEventListener('animationend', (e) => e.currentTarget.classList.remove('swing')); // or it rings again when the bell unhides
 
@@ -2952,6 +2960,69 @@ $('mem-form').addEventListener('submit', async (e) => {
   }
 });
 
+/* Install: how to put Hornero on the home screen. Offered once before sign-in on a phone, because on the iPhone
+   the installed app does not share storage with Safari and would ask to sign in again. Always there in Cuaderno. */
+const INS_SEEN = 'hornero_install_seen';
+// Which browser this is, as far as the steps differ. An iPad's Safari calls itself a Mac, but has a touch screen.
+function platform(ua, touch) {
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touch > 1);
+  const inApp = /Instagram|FBAN|FBAV|FB_IAB|WhatsApp|Line\/|TikTok|musical_ly|Twitter|LinkedInApp|Snapchat|Pinterest|; wv\)/.test(ua);
+  if (ios) return inApp || /FxiOS|EdgiOS|OPiOS|OPT\/|DuckDuckGo|GSA\//.test(ua) ? 'ios-other' : /CriOS/.test(ua) ? 'ios-chrome' : 'ios';
+  if (/Android/.test(ua)) return inApp ? 'android-other' : 'android';
+  return 'desktop';
+}
+const PLAT = (DEMO && new URLSearchParams(location.search).get('install')) || platform(navigator.userAgent, navigator.maxTouchPoints); // ?demo&install=ios|ios-chrome|ios-other|android|android-other|desktop
+const IOS = PLAT.startsWith('ios');
+const ICON = (d, dots) => `<svg${dots ? ' class="dots" role="img" aria-label="los tres puntos"' : ' aria-hidden="true"'} viewBox="0 0 24 24"><path d="${d}"/></svg>`; // the dots have no word beside them
+const I_SHARE = ICON('M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2');
+const I_ADD = ICON('M5 5h14v14H5zM12 9v6M9 12h6');
+const I_MORE = ICON('M5 12h.01M12 12h.01M19 12h.01', true);
+const I_MORE_V = ICON('M12 5v.01M12 12v.01M12 19v.01', true);
+const I_PC = ICON('M4 5h16v11H4zM9 20h6M12 8v5M10 11l2 2 2-2');
+const ICON_NEW = 'Abrí Hornero desde el ícono nuevo y entrá ahí.';
+// Menu names as Apple and Google print them in their help pages in Spanish (iPhone User Guide; Chrome Help, "Usa apps web").
+// Chrome on Android is changing the name of its menu item, so both are given.
+const INSTALL = {
+  ios: [`Tocá Compartir ${I_SHARE}. Si no lo ves, tocá ${I_MORE} primero.`, `Elegí ${I_ADD} <b>Agregar a Inicio</b>.`, ICON_NEW],
+  'ios-chrome': [`Tocá Compartir ${I_SHARE}, al lado de la dirección.`, `Elegí ${I_ADD} <b>Agregar a la pantalla principal</b>.`, ICON_NEW],
+  'ios-other': `Para instalarla, abrí <b>${location.host}</b> en Safari.`,
+  android: [`Abrí el menú ${I_MORE_V} del navegador.`, 'Elegí <b>Instalar y crear acceso directo</b> o <b>Agregar a la pantalla principal</b>.', 'Tocá <b>Instalar</b>.'],
+  'android-other': `Para instalarla, abrí <b>${location.host}</b> en Chrome.`,
+  desktop: `En Chrome o Edge, tocá ${I_PC} <b>Instalar</b> en la barra de direcciones. En Safari, <b>Archivo</b> y <b>Agregar al Dock</b>.`,
+};
+let insPrompt = null; // Chrome's own install dialog, when it offers one
+
+function paintInstall() {
+  const how = INSTALL[PLAT] || INSTALL.desktop;
+  const html = Array.isArray(how) ? `<ol class="steps">${how.map((t, i) => `<li><span class="n">${i + 1}</span><span>${t}</span></li>`).join('')}</ol>` : `<p>${how}</p>`;
+  for (const el of document.querySelectorAll('[data-install]')) el.innerHTML = html;
+  $('install').querySelector('[data-install]').hidden = !!insPrompt; // one tap does it: no steps to read
+  $('ins-go').textContent = insPrompt ? 'Instalar Hornero' : 'Entendido';
+  $('ins-no').hidden = !insPrompt;
+  $('ins-open').hidden = standalone();
+}
+function openInstall() {
+  markSeen(INS_SEEN);
+  const d = $('install');
+  if (!d.open) { if (typeof d.showModal === 'function') d.showModal(); else d.open = true; }
+  $('ins-title').focus();
+}
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); insPrompt = e; paintInstall(); });
+addEventListener('appinstalled', () => { insPrompt = null; paintInstall(); $('install').close(); });
+$('ins-open').addEventListener('click', openInstall);
+$('ins-go').addEventListener('click', () => {
+  const e = insPrompt;
+  if (!e) return $('install').close();
+  insPrompt = null; // it can be shown only once
+  e.prompt();
+  Promise.resolve(e.userChoice).catch(() => null).then(() => { paintInstall(); $('install').close(); });
+});
+$('av-blocked-how').textContent = IOS
+  ? 'Este teléfono no deja que Hornero mande avisos. Para cambiarlo: Ajustes del iPhone, Notificaciones, Hornero, Permitir notificaciones.'
+  : 'Los avisos de Hornero están bloqueados. Para cambiarlo, permití las notificaciones de Hornero en los ajustes del navegador o del teléfono.';
+$('av-unsup-how').textContent = (IOS ? 'Hace falta una versión más nueva de iOS. Actualizá el iPhone y volvé a probar.' : 'Este navegador no puede recibir avisos.') + ' Mientras tanto, el reloj funciona con la app abierta.';
+paintInstall();
+
 /* Start */
 $('demo').hidden = !DEMO;
 let flash = ''; // why the last page reloaded to the gate
@@ -2967,6 +3038,7 @@ if (localStorage.getItem(KEY) || who) {
   });
 } else {
   gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash ? 'Se cerró la sesión. Entrá de nuevo.' : '');
+  if (!flash && PLAT !== 'desktop' && !standalone() && !seen(INS_SEEN)) openInstall(); // a phone's first visit: install first, sign in once
   // Still signed in (the cookie outlived what this phone kept): straight in, unless they already started typing.
   whoAmI().then((me) => {
     if (!me || !me.email || $('v-gate').hidden || $('email').value || document.querySelector('#v-gate [data-step="mail"]').hidden) return;
