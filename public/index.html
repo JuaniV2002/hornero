@@ -1833,7 +1833,7 @@ async function afterGate() {
   const opening = launch;
   loadCook();
   await checkPush().catch(() => {});
-  if (!pushOn && !opening && !seen(AV_SEEN) && !$('v-home').hidden) openAvisos(false);
+  if (!pushOn && !opening && !seen(AV_SEEN) && !$('v-home').hidden && !(seen(INS_SEEN) && avPanel() === 'install')) openAvisos(false); // not the install steps twice
 }
 
 /* Cocinar: a chip to a dish already in Recetas. Reads the phone's copy of the Cuaderno, no request. */
@@ -2971,7 +2971,8 @@ function platform(ua, touch) {
   if (/Android/.test(ua)) return inApp ? 'android-other' : 'android';
   return 'desktop';
 }
-const PLAT = (DEMO && new URLSearchParams(location.search).get('install')) || platform(navigator.userAgent, navigator.maxTouchPoints); // ?demo&install=ios|ios-chrome|ios-other|android|android-other|desktop
+const DEMO_PLAT = DEMO && new URLSearchParams(location.search).get('install'); // ?demo&install=ios|ios-chrome|ios-other|android|android-other|desktop shows that browser's steps
+const PLAT = DEMO_PLAT || platform(navigator.userAgent, navigator.maxTouchPoints);
 const IOS = PLAT.startsWith('ios');
 const ICON = (d, dots) => `<svg${dots ? ' class="dots" role="img" aria-label="los tres puntos"' : ' aria-hidden="true"'} viewBox="0 0 24 24"><path d="${d}"/></svg>`; // the dots have no word beside them
 const I_SHARE = ICON('M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2');
@@ -3007,7 +3008,7 @@ function openInstall() {
   if (!d.open) { if (typeof d.showModal === 'function') d.showModal(); else d.open = true; }
   $('ins-title').focus();
 }
-addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); insPrompt = e; paintInstall(); });
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); if (DEMO_PLAT) return; insPrompt = e; paintInstall(); });
 addEventListener('appinstalled', () => { insPrompt = null; paintInstall(); $('install').close(); });
 $('ins-open').addEventListener('click', openInstall);
 $('ins-go').addEventListener('click', () => {
@@ -3042,6 +3043,7 @@ if (localStorage.getItem(KEY) || who) {
   // Still signed in (the cookie outlived what this phone kept): straight in, unless they already started typing.
   whoAmI().then((me) => {
     if (!me || !me.email || $('v-gate').hidden || $('email').value || document.querySelector('#v-gate [data-step="mail"]').hidden) return;
+    $('install').close(); // already in: the steps stay in Cuaderno
     arrive(me.email);
     comeIn();
   });
