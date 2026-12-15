@@ -8,9 +8,9 @@ const SESSION_LIFE = 180 * DAY;
 const RENEW_EVERY = 7 * DAY; // a session in use is extended at most this often, so most requests only read
 const MAIL_FROM = { email: "hola@mihornero.com", name: "Hornero" };
 
-// Sent and tried, in D1: the rate limit bindings count per location. The email ones bound guessing (30 tries a day at one in a
+// Sent and tried, in D1: the rate limit bindings count per location. The email ones bound guessing (10 tries a day at one in a
 // million) and the mail one inbox gets; the IP ones are wide, since a mobile carrier puts many phones behind one address.
-const LIMITS = { "send-email": [10, DAY], "send-ip": [30, HOUR], "try-email": [30, DAY], "try-ip": [100, HOUR] };
+const LIMITS = { "send-email": [10, DAY], "send-ip": [30, HOUR], "try-email": [10, DAY], "try-ip": [100, HOUR] };
 
 const enc = new TextEncoder();
 const sha256 = async (s) => b64u(await crypto.subtle.digest("SHA-256", enc.encode(s)));

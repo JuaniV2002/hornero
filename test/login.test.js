@@ -147,6 +147,7 @@ test("login: five tries per code, also when they arrive together; the sixth fail
   code = lastCode(env);
   await Promise.all(Array.from({ length: 5 }, () => verify(env, ANA, wrong(code))));
   assert.equal((await verify(env, ANA, code)).status, 400);
+  t.mock.timers.setTime(NOW + DAY); // those were the address's ten of the day
   await ask(env, ANA);
   assert.equal((await verify(env, ANA, lastCode(env))).status, 200); // a new code starts again
 });
@@ -230,13 +231,13 @@ test("login: new codes do not buy more guesses: tries are limited per address an
   const env = fakeEnv();
   const ip = (n) => ({ "CF-Connecting-IP": `3.3.3.${n}` });
   let code;
-  for (let c = 0; c < 6; c++) {
+  for (let c = 0; c < 2; c++) {
     await ask(env, ANA, ip(c));
     code = lastCode(env);
     for (let i = 0; i < 5; i++) assert.equal((await verify(env, ANA, wrong(code), ip(c))).status, 400);
   }
   await ask(env, ANA, ip(7));
-  assert.equal((await verify(env, ANA, lastCode(env), ip(7))).status, 429); // the 31st of the day, though right
+  assert.equal((await verify(env, ANA, lastCode(env), ip(7))).status, 429); // the 11th of the day, though right
   assert.equal(count(env, "sessions"), 0);
   // Guessing at an address with no live code does not use up its tries.
   for (let i = 0; i < 40; i++) assert.equal((await verify(env, BETO, "000000", ip(50))).status, 400);
