@@ -2484,6 +2484,26 @@ function paintBell() {
   paintCook();
 }
 
+// Every save of this phone's subscription, one at a time. A 409 means the server has this endpoint under another house with other
+// keys: a new subscription is a new endpoint, tried once. If that fails too, the phone keeps none, so the bell is off on the next load as well.
+let saving = null;
+const saveSub = () => (saving ||= saveSubOnce().finally(() => { saving = null; }));
+async function saveSubOnce() {
+  try { return await api('/api/push/sub', subBody()); } catch (e) { if (DEMO || e.status !== 409) throw e; }
+  try {
+    if (pushKey === undefined) await loadPushKey();
+    await avSub.unsubscribe();
+    avSub = await (await swReg).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(pushKey) });
+    return await api('/api/push/sub', subBody());
+  } catch (e) {
+    if (avSub) await avSub.unsubscribe().catch(() => {});
+    avSub = null;
+    pushOn = false;
+    paintBell();
+    throw e;
+  }
+}
+
 async function checkPush() {
   if (DEMO || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const reg = await swReg;
@@ -2491,7 +2511,7 @@ async function checkPush() {
   pushOn = !!avSub;
   paintBell();
   // Once a load, the server is told again: heals a save that failed and a phone it forgot after a 410. Keeps the daily switch.
-  if (avSub && !pushSaved) { pushSaved = true; api('/api/push/sub', subBody()).catch(() => { pushSaved = false; }); }
+  if (avSub && !pushSaved) { pushSaved = true; saveSub().catch(() => { pushSaved = false; }); }
 }
 
 function loadPushKey() {
@@ -2556,7 +2576,7 @@ $('av-on').addEventListener('click', async () => {
       if (sub && sub.options.applicationServerKey && b64u(sub.options.applicationServerKey) !== pushKey) { await sub.unsubscribe(); sub = null; } // a new house key
       avSub = sub || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(pushKey) }));
     }
-    const s = await api('/api/push/sub', subBody());
+    const s = await saveSub();
     pushOn = true;
     paintBell();
     swing();
@@ -2583,9 +2603,11 @@ async function avLoad() {
   $('daily-on').disabled = $('daily-hour').disabled = true;
   $('av-load-err').hidden = $('av-retry').hidden = true;
   try {
-    avPaint(await api('/api/push/sub', subBody()));
+    avPaint(await saveSub());
   } catch (e) {
-    if (!(e instanceof AuthError)) $('av-load-err').hidden = $('av-retry').hidden = false;
+    if (e instanceof AuthError) return;
+    if (!pushOn) { avShow('ask'); $('av-on-err').hidden = false; return; } // the server refused this phone: back to asking
+    $('av-load-err').hidden = $('av-retry').hidden = false;
   }
 }
 $('av-retry').addEventListener('click', avLoad);
