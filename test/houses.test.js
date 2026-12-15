@@ -833,6 +833,16 @@ test("pack: only a real, whole order of an account, paid to us, is credited", as
     assert.deepEqual(await paid("ORDTST901"), OK);
     assert.deepEqual(has(), then, value);
   }
+  // One that can't be read is answered all the same where they don't count, and asked for again where they do.
+  mp.orders = [];
+  const credit = has();
+  for (const [value, status] of [[undefined, 200], ["0", 200], ["1", 502]]) {
+    env.MP_TEST = value;
+    assert.equal((await paid("ORDTST902"))[0], status, value);
+  }
+  env.MP_TEST = undefined;
+  assert.equal((await paid("ORD902"))[0], 502); // a real one always
+  assert.deepEqual(has(), credit);
 });
 
 test("pack: a paid order that is not credited logs why, by name only, and an unpaid one logs nothing", async (t) => {
