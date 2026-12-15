@@ -34,7 +34,7 @@ export function payerOf({ nombre, apellido, dni }) {
 // Where to pay a pack for this house, or null. `payer` is payerOf's plus the account's email, and `since` when the account was made,
 // as D1 writes it: Mercado Pago uses them to judge the payment.
 export async function buyPack(env, house, payer, since) {
-  const price = PACK.price.toFixed(2), back = `${SITE}/?pago=1`; // public/index.html tells the buyer how it went
+  const price = PACK.price.toFixed(2), back = `${SITE}/?pago=1`; // public/app.js tells the buyer how it went
   const body = {
     type: "online",
     processing_mode: "manual",

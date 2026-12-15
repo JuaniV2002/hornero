@@ -2490,7 +2490,7 @@ test("ideas: behind the code and the shared model limit; bad input -> 400 withou
 });
 
 test("ideas: the home field reads a list (2+ items by commas, or 'tengo'/'hay' first); a dish, even with 'y' or 'con', stays a dish", () => {
-  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const isList = new Function(`${page.match(/^const QTY = .*;$/m)?.[0] ?? ""}\n${page.match(/^const isList = .*;$/m)[0]} return isList;`)();
   for (const s of ["huevos, acelga, masa para tarta, queso", "pollo, papas", "tengo huevos y queso", "Hay acelga", "  tengo: zapallo", "papas, 2 tomates, queso", "tengo pollo, 1 kg",
     "2 huevos, 1 acelga, queso", "6 huevos, 2 tomates, 1 cebolla", "huevos, 2 tomates", "queso, 200 g de jamón, 3 huevos"]) assert.equal(isList(s), true, s);
@@ -2498,7 +2498,7 @@ test("ideas: the home field reads a list (2+ items by commas, or 'tengo'/'hay' f
 });
 
 test("ideas: kitchen measures (tazas, cucharadas, latas, oz...) and fractions are a quantity, not an item", () => {
-  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const isList = new Function(`${page.match(/^const QTY = .*;$/m)?.[0] ?? ""}\n${page.match(/^const isList = .*;$/m)[0]} return isList;`)();
   for (const s of ["leche, 2 tazas", "harina, 1/2 taza", "harina, 1 1/2 tazas", "aceite, 2 cucharadas", "sal, 1 cda", "azúcar, 3 cdas.", "vainilla, 1 cucharadita", "polvo de hornear, 2 cditas",
     "empanadas, 2 docenas", "atún, 2 latas", "fideos, 1 paquete", "sal, 1 pizca", "carne, 8 oz", "pollo, 2 lb", "bondiola, 1.5 lbs",
@@ -2507,16 +2507,16 @@ test("ideas: kitchen measures (tazas, cucharadas, latas, oz...) and fractions ar
 });
 
 test("demo: a pasted text with US measures reads as the converted US recipe; a Spanish one does not", () => {
-  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const us = new RegExp(...page.match(/^const US_PASTE = \/(.*)\/(\w*);$/m).slice(1));
   for (const s of ["1 cup flour", "2 tbsp sugar", "1 tablespoon oil", "1/2 teaspoon salt", "8 oz chocolate", "1 lb beef", "2 pounds potatoes", "1 stick butter", "Preheat the oven", "Bake at 350°F", "bake at 350 F", "350F for 20 minutes"])
     assert.equal(us.test(s), true, s);
   for (const s of ["2 tazas de harina", "arroz con pollo", "Horno a 180 °C", "Fideos 500 g", "pollo al horno con papas", undefined]) assert.equal(us.test(s), false, String(s));
 });
 
-/* The phone's ask/ideas flow (public/index.html, "/* Ask *\/" to the data-ex buttons) on a tiny fake DOM. */
+/* The phone's ask/ideas flow (public/app.js, "/* Ask *\/" to the data-ex buttons) on a tiny fake DOM. */
 function homeFlow({ saved = null } = {}) {
-  const src = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const a = src.indexOf("/* Ask */"), b = src.indexOf("\n}\n", src.indexOf("for (const b of document.querySelectorAll('[data-ex]'))")) + 3;
   const els = {};
   const mk = (id) => ({
@@ -2602,7 +2602,7 @@ test("phone: a dish set by the app (example button) clears the old options at on
 });
 
 test("share: the recipe as a WhatsApp message keeps temperature and time, never program, level, accessory or note", () => {
-  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const shareText = new Function(`${page.match(/^const isAny = .*$/m)[0]} ${page.match(/^function shareText\(.*?^}$/ms)[0]} return shareText;`)();
   const steps = [
     { program: "P01", purpose: "Cocción", temp_c: 180, minutes: 35, position: "C", preheat_min: 10, accessory: "bandeja lisa", note: "Rotá la bandeja." },

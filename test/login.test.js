@@ -82,7 +82,9 @@ test("login: mail, code, cookie, /api/me; the second sign-in of an address is th
   assert.match(ok.set, /^__Host-hornero=[\w-]{43}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=15552000$/);
   assert.deepEqual((await me(env, ok.cookie)).body, { email: ANA, house: 2, recipes_left: 2 });
   assert.deepEqual({ ...env.db.prepare("SELECT id, personal FROM houses WHERE id = 2").get() }, { id: 2, personal: 0 });
-  assert.equal((await me(env)).status, 401);
+  const nobody = await me(env);
+  assert.deepEqual([nobody.status, nobody.body], [200, { email: null, house: null }]); // the landing asks on every visit
+  assert.equal((await call(env, "GET", "/api/history")).status, 401);
 
   const again = await signIn(env, ANA);
   assert.notEqual(again.Cookie, ok.cookie.Cookie);
@@ -325,7 +327,7 @@ test("logout: the session is gone, so the old cookie is too; other sessions stay
   const out = await call(env, "POST", "/api/logout", undefined, phone);
   assert.deepEqual([out.status, out.body], [200, {}]);
   assert.match(out.set, /^__Host-hornero=; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0$/);
-  assert.equal((await me(env, phone)).status, 401);
+  assert.deepEqual((await me(env, phone)).body, { email: null, house: null });
   assert.equal((await me(env, tablet)).status, 200);
   assert.equal(count(env, "sessions"), 1);
   assert.equal((await call(env, "POST", "/api/logout")).status, 200); // signed out already
@@ -351,7 +353,7 @@ test("session: extended at most once a week, with no write in between, and it ex
   t.mock.timers.setTime(NOW + 187 * DAY - 1);
   assert.equal((await me(env, cookie)).status, 200); // renewed here again
   t.mock.timers.setTime(NOW + 187 * DAY - 1 + 180 * DAY);
-  assert.equal((await me(env, cookie)).status, 401);
+  assert.deepEqual((await me(env, cookie)).body, { email: null, house: null });
 });
 
 test("session: a renewal that can't be written answers as usual, without a new cookie, and the next request renews", async (t) => {
@@ -442,7 +444,7 @@ test("the household's code: it alone decides, as before, and works with migratio
   // The page sends the header empty on a phone with an account: no code, so the cookie decides, with its rules.
   const empty = { "X-Hornero-Code": "" };
   assert.deepEqual((await me(full, { ...ana, ...empty })).body, { email: ANA, house: 2, recipes_left: 2 });
-  assert.equal((await me(full, empty)).status, 401);
+  assert.deepEqual((await me(full, empty)).body, { email: null, house: null });
   assert.equal((await call(full, "DELETE", "/api/history/1", undefined, { ...ana, ...empty, "Sec-Fetch-Site": "cross-site" })).status, 403);
   // The gate counts sign-in too, before anything else.
   full.GATE_LIMIT = { limit: async () => ({ success: false }) };
@@ -472,7 +474,7 @@ test("sweep: the 08:00 run removes what expired and nothing else, last, and its 
   await sweep(env);
   assert.deepEqual([count(env, "sessions"), count(env, "login_codes"), count(env, "users"), count(env, "houses")], [1, 1, 2, 3]);
   assert.equal(env.db.prepare("SELECT MIN(resets_at) > ? AS later FROM login_counts").get(Date.now()).later, 1);
-  assert.deepEqual([(await me(env, old)).status, (await me(env, live)).status], [401, 200]);
+  assert.deepEqual([(await me(env, old)).body.house, (await me(env, live)).body.house !== null], [null, true]);
 
   // Through the trigger: nothing to summarize and the days already made, so only the clean-up writes.
   t.mock.timers.setTime(NOW + 400 * DAY);

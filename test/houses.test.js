@@ -1144,7 +1144,7 @@ test("oven: the limits of a plan for any oven; the grill only browns at the end"
 });
 
 test("oven: the page knows every word of a plan for any oven", () => {
-  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const of = (name) => new Function(`return ${page.match(new RegExp(`^const ${name} = (\\{.*?\\});`, "ms"))[1]}`)();
   for (const [name, words] of [["PROGRAMS", GENERAL.programs], ["LEVELS", GENERAL.positions], ["ACC", GENERAL.accessories]]) for (const w of words) assert.ok(Object.hasOwn(of(name), w), `${name} ${w}`);
 });

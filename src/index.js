@@ -1267,6 +1267,8 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
     if (request.method === "POST" && /^\/api\/(login|login\/verify|logout)$/.test(pathname)) return await signIn(request, env, pathname, ip);
     if (request.method === "POST" && pathname === "/api/pack/paid") return await packPaid(request, env);
     const who = await houseOf(request, env);
+    // The landing asks who is here on every visit: nobody is an answer, not an error. A wrong code still is one.
+    if (who instanceof Response && who.status === 401 && pathname === "/api/me" && request.method === "GET" && !request.headers.get("X-Hornero-Code")) return json({ email: null, house: null });
     if (who instanceof Response) return who;
     const res = await route(request, env, pathname, who, makeClient, ctx);
     return who.cookie ? withCookie(res, who.cookie) : res;
