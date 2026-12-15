@@ -709,8 +709,8 @@ test("pack: buying makes an order for the house, with no email in it and its own
   const back = "https://mihornero.com/?pago=1";
   assert.deepEqual(JSON.parse(init.body), {
     type: "online", processing_mode: "manual", capture_mode: "automatic_async", total_amount: "5000.00", external_reference: "house-2", expiration_time: "P1D",
-    items: [{ title: "50 recetas de Hornero", quantity: 1, unit_price: "5000.00", external_code: "pack-50" }],
-    config: { online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
+    items: [{ title: "50 recetas de Hornero", description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: "5000.00", external_code: "pack-50" }],
+    config: { statement_descriptor: "HORNERO", online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
   });
   await b("POST", "/api/pack");
   const keys = mp.asked.map(({ init }) => init.headers["X-Idempotency-Key"]);

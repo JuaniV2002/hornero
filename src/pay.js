@@ -36,8 +36,8 @@ export async function buyPack(env, house) {
     total_amount: price,
     external_reference: `house-${house}`,
     expiration_time: "P1D",
-    items: [{ title: `${PACK.recipes} recetas de Hornero`, quantity: 1, unit_price: price, external_code: "pack-50" }],
-    config: { online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
+    items: [{ title: `${PACK.recipes} recetas de Hornero`, description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: price, external_code: "pack-50" }],
+    config: { statement_descriptor: "HORNERO", online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
   });
   return typeof data?.checkout_url === "string" && data.checkout_url.startsWith("https://") ? data.checkout_url : null;
 }
