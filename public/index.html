@@ -1986,7 +1986,7 @@ $('redit').addEventListener('submit', async (e) => {
 });
 
 /* Gate: an email and the 6-digit code sent to it, or the code a house shares. */
-let who = localStorage.getItem(WHO); // the account's email, shown next to "Cerrar sesión"; null with a house code
+let who = DEMO ? null : localStorage.getItem(WHO); // the account's email, shown next to "Cerrar sesión"; null with a house code
 let mail = '';                       // where the code went
 let againAt = 0, againTimer = 0;     // "Mandar otro código" waits, so a slow email is not asked for twice
 const AGAIN_S = 30;
@@ -2043,17 +2043,21 @@ function paintAgain() {
 }
 async function sendCode(to, btn) {
   const step = btn === $('mail-btn') ? 'mail' : 'code';
+  // Got in or went to another step meanwhile: a late answer must not pull them back.
+  const left = () => $('v-gate').hidden || document.querySelector(`#v-gate [data-step="${step}"]`).hidden;
   try {
     await busy(btn, 'Mandando…', () => api('/api/login', { email: to }));
   } catch (err) {
     paintAgain();
+    if (left()) return;
     return gate(step, err instanceof AuthError ? 'No pude mandar el código. Probá de nuevo.' : why(err, {
       400: 'Ese email no parece válido. Revisalo.',
       429: 'Pediste demasiados códigos. Esperá unos minutos y probá de nuevo.',
       502: 'No pude mandar el email. Probá de nuevo en un rato.',
     }));
   }
-  mail = to;
+  if (left()) return;
+  mail = to.toLowerCase(); // as the server keeps it and /api/me answers it
   $('code-to').textContent = to;
   againAt = Date.now() + AGAIN_S * 1000;
   clearInterval(againTimer);
@@ -2076,15 +2080,16 @@ async function verify() {
   if ($('code-btn').disabled) return;
   const code = digits($('otp').value);
   if (code.length < 6) return gate('code', 'El código tiene 6 números.');
+  const email = mail; // "Cambiar el email" can change it before the answer
   try {
-    await busy($('code-btn'), 'Comprobando…', () => api('/api/login/verify', { email: mail, code }));
+    await busy($('code-btn'), 'Comprobando…', () => api('/api/login/verify', { email, code }));
   } catch (err) {
     gate('code', err instanceof AuthError ? WRONG : why(err, { 400: WRONG, 429: 'Demasiados intentos. Esperá unos minutos y pedí otro código.' }));
     return $('otp').select();
   }
   clearInterval(againTimer);
   $('otp').value = '';
-  arrive(mail);
+  arrive(email);
   comeIn();
 }
 $('code-form').addEventListener('submit', (e) => { e.preventDefault(); verify(); });
@@ -2119,22 +2124,18 @@ $('out').addEventListener('click', async () => {
   if (!confirm('¿Cerrar sesión en este teléfono?')) return;
   $('out').disabled = true;
   // While the session still answers: this phone stops getting the account's avisos. Best effort, the server drops a dead subscription anyway.
-  if (avSub) {
-    const { endpoint } = avSub;
-    await avSub.unsubscribe().catch(() => {});
-    await api('/api/push/sub', { endpoint }, 'DELETE').catch(() => {});
-    avSub = null;
-    pushOn = false;
-    paintBell();
-  }
+  if (avSub) await api('/api/push/sub', { endpoint: avSub.endpoint }, 'DELETE').catch(() => {});
   try {
     await api('/api/logout', {});
   } catch (err) {
     if (err instanceof AuthError) return; // already out: api() is reloading to the gate
     // the cookie is the server's to drop: without its answer this phone is still in, and says so
     $('out').disabled = false;
+    pushSaved = false; // still in, so checkPush gives the server its subscription back
+    checkPush().catch(() => {});
     return toast(err.net ? 'No hay conexión: la sesión sigue abierta. Probá de nuevo.' : err.message);
   }
+  if (avSub) await avSub.unsubscribe().catch(() => {});
   forget();
 });
 // The account changed in another tab: this one starts over instead of mixing two accounts.
@@ -2490,8 +2491,9 @@ let saving = null;
 const saveSub = () => (saving ||= saveSubOnce().finally(() => { saving = null; }));
 async function saveSubOnce() {
   try { return await api('/api/push/sub', subBody()); } catch (e) { if (DEMO || e.status !== 409) throw e; }
+  if (!pushKey) await loadPushKey();
+  if (!pushKey) throw new Error('no key'); // without it there is no subscribing again, so the old one stays
   try {
-    if (pushKey === undefined) await loadPushKey();
     await avSub.unsubscribe();
     avSub = await (await swReg).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(pushKey) });
     return await api('/api/push/sub', subBody());
@@ -3061,6 +3063,8 @@ if (localStorage.getItem(KEY) || who) {
   });
 } else {
   gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash ? 'Se cerró la sesión. Entrá de nuevo.' : '');
+  // The session ended by itself: the avisos of that account stop on this phone too. Never for a house code, whose phones keep theirs.
+  if (flash === 'mail') swReg.then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => sub && sub.unsubscribe()).catch(() => {});
   if (!flash && PLAT !== 'desktop' && !standalone() && !seen(INS_SEEN)) openInstall(); // a phone's first visit: install first, sign in once
   // Still signed in (the cookie outlived what this phone kept): straight in, unless they already started typing.
   whoAmI().then((me) => {
