@@ -106,7 +106,14 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 #v-gate img{width:104px;height:104px}
 #v-gate .title{margin:18px 0 6px}
 #v-gate form{margin-top:22px;text-align:left}
-#v-gate .field{margin:6px 0 14px}
+#v-gate .field{margin:6px 0 14px;scroll-margin:96px 0 76px} /* scrolled into view over the keyboard, its button comes along */
+#v-gate .otp{padding-left:calc(13px + .32em);font:700 28px/1.2 var(--f-display);letter-spacing:.32em;text-align:center}
+@media (max-height:560px){
+  #v-gate{padding-top:0}
+  #v-gate img{width:56px;height:56px}
+  #v-gate .title{margin-top:8px}
+  #v-gate form{margin-top:14px}
+}
 
 /* Ask: everything sits on the 32px rule grid */
 .ask{--ry:11px}
@@ -129,6 +136,8 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 /* Plan */
 .meta{margin:8px 0 18px;display:grid;gap:4px}
 .quiet{display:block;min-height:44px;margin:14px auto 0;padding:0 14px;border:0;background:none;color:var(--ink-2);font:inherit;font-size:15px;text-decoration:underline}
+.quiet+.quiet{margin-top:0}
+.quiet:disabled{opacity:.65;text-decoration:none;cursor:default}
 .meta .sum{color:var(--ink);font-weight:700}
 .step{margin-bottom:16px}
 .step h3{display:flex;align-items:center;gap:10px;padding-bottom:11px;border-bottom:2px solid var(--margin);font:700 21px/1.2 var(--f-display)}
@@ -441,14 +450,41 @@ li:last-child>.row{border-bottom:0}
 <main>
   <section id="v-gate" hidden>
     <img src="oven-312.png" alt="" width="104" height="104">
-    <h1 class="title" tabindex="-1">Código de la casa</h1>
-    <p class="sub">Es el que eligieron entre los dos. Se pide una sola vez en este teléfono.</p>
-    <form id="gate-form" novalidate>
-      <label class="lbl" for="code">Código</label>
-      <input class="field" id="code" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="100" required>
-      <button class="btn btn-main btn-wide" id="gate-btn">Entrar</button>
-      <p class="err" id="gate-err" role="alert" hidden></p>
-    </form>
+    <div data-step="mail" hidden>
+      <h1 class="title" tabindex="-1">Entrá con tu email</h1>
+      <p class="sub" id="mail-sub">Te mandamos un código. Sin contraseña.</p>
+      <form id="mail-form" novalidate>
+        <label class="lbl" for="email">Email</label>
+        <input class="field" id="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" maxlength="254" aria-describedby="mail-sub" required>
+        <button class="btn btn-main btn-wide" id="mail-btn">Mandarme el código</button>
+        <p class="err" id="mail-err" role="alert" hidden></p>
+      </form>
+      <button class="quiet" type="button" data-to="house">Tengo un código de la casa</button>
+    </div>
+    <div data-step="code" hidden>
+      <h1 class="title" tabindex="-1">Revisá tu email</h1>
+      <p class="sub" id="code-sub">Mandamos 6 números a <b id="code-to"></b>. Si no llegan, mirá en correo no deseado.</p>
+      <form id="code-form" novalidate>
+        <label class="lbl" for="otp">Código</label>
+        <!-- no maxlength: a pasted "123 456" has to arrive whole, the script keeps its digits -->
+        <input class="field otp" id="otp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" autocorrect="off" spellcheck="false" aria-describedby="code-sub" required>
+        <button class="btn btn-main btn-wide" id="code-btn">Entrar</button>
+        <p class="err" id="code-err" role="alert" hidden></p>
+      </form>
+      <button class="quiet" type="button" id="code-again">Mandar otro código</button>
+      <button class="quiet" type="button" data-to="mail">Cambiar el email</button>
+    </div>
+    <div data-step="house" hidden>
+      <h1 class="title" tabindex="-1">Código de la casa</h1>
+      <p class="sub">Es el que eligieron entre los dos. Se pide una sola vez en este teléfono.</p>
+      <form id="gate-form" novalidate>
+        <label class="lbl" for="code">Código</label>
+        <input class="field" id="code" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="100" required>
+        <button class="btn btn-main btn-wide" id="gate-btn">Entrar</button>
+        <p class="err" id="house-err" role="alert" hidden></p>
+      </form>
+      <button class="quiet" type="button" data-to="mail">Entrar con mi email</button>
+    </div>
   </section>
 
   <section id="v-home" hidden>
@@ -602,6 +638,7 @@ li:last-child>.row{border-bottom:0}
     </div>
     <div class="pad book" id="book"></div>
     <button class="quiet" type="button" id="mem-open">Memoria de la cocina</button>
+    <button class="quiet" type="button" id="out" hidden>Cerrar sesión de <span id="out-mail"></span></button>
   </section>
 
   <section id="v-rnew" hidden>
@@ -757,7 +794,12 @@ li:last-child>.row{border-bottom:0}
 <script>
 'use strict';
 /* API contract this page codes against (the backend is built to match):
-   every request sends X-Hornero-Code; any 401 clears the stored code and shows the gate.
+   a phone is in by its session cookie (email accounts) or by the house code it stores and sends as X-Hornero-Code;
+   any 401 forgets the account on this phone and shows the gate.
+   POST /api/login {email}             -> 200 {} for any valid email; 400, 429 or 502 with {error}.
+   POST /api/login/verify {email, code} -> 200 {} and the session cookie (HttpOnly); 400 (wrong or expired) or 429 with {error}.
+   POST /api/logout                    -> 200 {}.
+   GET  /api/me                        -> {email | null, house}; 401 when signed out. Never asked for by a phone with a house code.
    POST /api/suggest {dish, quantity, fresh?, id?} -> the plan at top level plus {id, favorite, note, recipe, recipe_src}:
                                           {id, dish, assumption, steps[], tip, favorite, note, recipe, recipe_src}, or {error}.
                                           If the same dish+quantity was asked before it answers from history, adding
@@ -812,7 +854,9 @@ const ACC = {
 const KEY = 'hornero_code';
 const CACHE = 'hornero_history'; // last history, so the notebook paints before the network answers
 const TODAY = 'hornero_today'; // last day of ideas, painted at once while it is still that day
-const DEMO = new URLSearchParams(location.search).has('demo');
+const WHO = 'hornero_email';   // the email signed in on this phone; phones with the house code have none
+const FLASH = 'hornero_flash'; // why the page reloaded to the gate ('house' | 'mail'), read once
+const DEMO= new URLSearchParams(location.search).has('demo');
 let launch = new URLSearchParams(location.search).get('v'); // ?v=today from the push, read once after the gate
 if (launch) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
 const $ = (id) => document.getElementById(id);
@@ -834,8 +878,23 @@ let bookErr = '';
 class AuthError extends Error {}
 const keep = () => { if (!DEMO) try { localStorage.setItem(CACHE, JSON.stringify(rows)); } catch {} }; // full or blocked storage only costs the instant paint
 
+// Out, or another account's turn (next): nothing of this one stays on the phone, and the reload empties what is in memory.
+let gone = false; // reloading: answers still on their way are dropped, so they cannot write the old account back
+const never = new Promise(() => {});
+function forget(flash, next) {
+  gone = true;
+  if (!DEMO) for (const k of [KEY, CACHE, TODAY, WHO]) localStorage.removeItem(k); // the demo keeps nothing, and leaves the real app's alone
+  try {
+    if (next) localStorage.setItem(WHO, next);
+    if (flash) sessionStorage.setItem(FLASH, flash);
+  } catch {}
+  location.reload();
+}
+
 async function api(path, body, method = body ? 'POST' : 'GET') {
+  if (gone) return never;
   if (DEMO) return demoApi(path, body, method);
+  const house = localStorage.getItem(KEY) || '';
   let res;
   // the server gives up on the assistant before this; past it the phone would just spin
   const ctl = new AbortController();
@@ -845,7 +904,7 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
   try {
     res = await fetch(path, {
       method,
-      headers: { ...(body && { 'Content-Type': 'application/json' }), 'X-Hornero-Code': localStorage.getItem(KEY) || '' },
+      headers: { ...(body && { 'Content-Type': 'application/json' }), 'X-Hornero-Code': house },
       body: body ? JSON.stringify(body) : undefined,
       signal: ctl.signal,
     });
@@ -855,22 +914,16 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
   } finally {
     clearTimeout(timer);
   }
+  if (gone) return never;
   if (res.status === 401) {
-    localStorage.removeItem(KEY);
-    localStorage.removeItem(CACHE);
-    localStorage.removeItem(TODAY);
-    rows = null;
-    today = null;
-    todayAt = 0; // load again right after the gate
-    cook = null; // and the clock stops asking with no code
-    clearInterval(cookTimer);
-    cookTimer = 0;
-    showGate('Ese código no es. Probá de nuevo.');
+    // At the gate nothing of an account is loaded yet: the form that asked says so. Inside, everything goes.
+    if ($('v-gate').hidden) forget(house ? 'house' : 'mail'); else localStorage.removeItem(KEY);
     throw new AuthError();
   }
   const data = await res.json().catch(() => null);
   if (!res.ok || (data && data.error)) {
-    throw new Error(data && typeof data.error === 'string' ? data.error : 'El servidor no respondió bien. Probá de nuevo en un rato.');
+    const said = !!data && typeof data.error === 'string' && !!data.error; // the server's own words; without them the gate has its own for each status
+    throw Object.assign(new Error(said ? data.error : 'El servidor no respondió bien. Probá de nuevo en un rato.'), { status: res.status, said });
   }
   return data;
 }
@@ -1002,10 +1055,15 @@ function peel() {
   frame(t0);
 }
 
-function showGate(msg) {
-  show('gate');
-  $('gate-err').textContent = msg;
-  $('gate-err').hidden = !msg;
+// The gate shows one step at a time: 'mail', 'code' (the 6 digits sent to it) or 'house' (the code a house shares).
+// msg is the step's error. Focus goes to the step's field, or to its title when the page opens on it (no keyboard jumping up unasked).
+function gate(step, msg) {
+  const el = document.querySelector(`#v-gate [data-step="${step}"]`);
+  const opening = $('v-gate').hidden;
+  if (opening) show('gate');
+  for (const s of document.querySelectorAll('#v-gate [data-step]')) s.hidden = s !== el;
+  for (const e of document.querySelectorAll('#v-gate .err')) { e.textContent = e.id === step + '-err' ? msg || '' : ''; e.hidden = !e.textContent; }
+  if (opening && !msg) el.querySelector('h1').focus({ preventScroll: true }); else el.querySelector('.field').focus();
 }
 
 let toastTimer;
@@ -1921,28 +1979,160 @@ $('redit').addEventListener('submit', async (e) => {
   }
 });
 
-/* Gate */
+/* Gate: an email and the 6-digit code sent to it, or the code a house shares. */
+let who = localStorage.getItem(WHO); // the account's email, shown next to "Cerrar sesión"; null with a house code
+let mail = '';                       // where the code went
+let againAt = 0, againTimer = 0;     // "Mandar otro código" waits, so a slow email is not asked for twice
+const AGAIN_S = 30;
+const WRONG = 'Ese código no es o ya venció. Probá de nuevo o pedí otro.';
+// The server's own words when it sent any; ours for that status when it did not.
+const why = (err, ours) => (err.net || err.said ? err.message : ours[err.status] || err.message);
+const digits = (s) => s.replace(/\D/g, '').slice(0, 6);
+// While a form waits for its answer, its button says so and cannot be tapped twice.
+async function busy(btn, label, work) {
+  const text = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try { await work(); } finally { btn.disabled = false; btn.textContent = text; }
+}
+
+// A new account on this phone: nothing kept from the one before (memory is already empty: every way out reloads the page).
+function arrive(email) {
+  who = email;
+  if (DEMO) return;
+  localStorage.removeItem(CACHE);
+  localStorage.removeItem(TODAY);
+  if (!email) localStorage.removeItem(WHO); else { localStorage.removeItem(KEY); try { localStorage.setItem(WHO, email); } catch {} }
+}
+function paintAcct() {
+  $('out').hidden = !who;
+  $('out-mail').textContent = who || '';
+}
+// Inside: what the phone kept is on screen at once, and the first call checks the house code or the session in the background.
+function comeIn() {
+  paintAcct();
+  show('home');
+  afterGate();
+  const first = loadHistory().catch(() => {}); // a 401 already reloaded to the gate
+  first.then(paintIdeas);
+  if (rows) consumeLaunch(); else first.then(consumeLaunch);
+}
+// GET /api/me, outside api(): here a 401 is an answer. Resolves to the body, 401, or null when nothing useful came in 6 s
+// (no server yet, no network, a hang), and nobody is thrown out for that.
+function whoAmI() {
+  if (DEMO) return Promise.resolve(null);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 6000);
+  return fetch('/api/me', { signal: ctl.signal })
+    .then((r) => (r.status === 401 ? 401 : r.ok ? r.json() : null))
+    .catch(() => null)
+    .finally(() => clearTimeout(timer));
+}
+
+function paintAgain() {
+  const left = Math.ceil((againAt - Date.now()) / 1000);
+  $('code-again').disabled = left > 0;
+  $('code-again').textContent = left > 0 ? `Mandar otro código en 0:${String(left).padStart(2, '0')}` : 'Mandar otro código';
+  if (left <= 0) { clearInterval(againTimer); againTimer = 0; }
+}
+async function sendCode(to, btn) {
+  const step = btn === $('mail-btn') ? 'mail' : 'code';
+  try {
+    await busy(btn, 'Mandando…', () => api('/api/login', { email: to }));
+  } catch (err) {
+    paintAgain();
+    return gate(step, err instanceof AuthError ? 'No pude mandar el código. Probá de nuevo.' : why(err, {
+      400: 'Ese email no parece válido. Revisalo.',
+      429: 'Pediste demasiados códigos. Esperá unos minutos y probá de nuevo.',
+      502: 'No pude mandar el email. Probá de nuevo en un rato.',
+    }));
+  }
+  mail = to;
+  $('code-to').textContent = to;
+  againAt = Date.now() + AGAIN_S * 1000;
+  clearInterval(againTimer);
+  againTimer = setInterval(paintAgain, 1000);
+  paintAgain();
+  if (step === 'code') toast('Listo, te mandé otro código.'); else $('otp').value = '';
+  gate('code');
+}
+$('mail-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if ($('mail-btn').disabled) return;
+  const to = $('email').value.trim();
+  if (!to) return gate('mail', 'Escribí tu email.');
+  if (!$('email').checkValidity() || !to.includes('.')) return gate('mail', 'A ese email le falta algo. Revisalo.');
+  sendCode(to, $('mail-btn'));
+});
+$('code-again').addEventListener('click', () => sendCode(mail, $('code-again')));
+
+async function verify() {
+  if ($('code-btn').disabled) return;
+  const code = digits($('otp').value);
+  if (code.length < 6) return gate('code', 'El código tiene 6 números.');
+  try {
+    await busy($('code-btn'), 'Comprobando…', () => api('/api/login/verify', { email: mail, code }));
+  } catch (err) {
+    gate('code', err instanceof AuthError ? WRONG : why(err, { 400: WRONG, 429: 'Demasiados intentos. Esperá unos minutos y pedí otro código.' }));
+    return $('otp').select();
+  }
+  clearInterval(againTimer);
+  $('otp').value = '';
+  arrive(mail);
+  comeIn();
+}
+$('code-form').addEventListener('submit', (e) => { e.preventDefault(); verify(); });
+// Typed, pasted or filled in by the phone from the email: only its digits stay, and the sixth one sends it.
+$('otp').addEventListener('input', () => {
+  const v = digits($('otp').value);
+  if ($('otp').value !== v) $('otp').value = v;
+  if (v.length === 6) verify();
+});
+for (const b of document.querySelectorAll('#v-gate [data-to]')) b.addEventListener('click', () => gate(b.dataset.to));
+
 $('gate-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const code = $('code').value.trim();
-  if (!code) { showGate('Escribí el código.'); $('code').focus(); return; }
+  if (!code) return gate('house', 'Escribí el código.');
+  arrive(null);
   localStorage.setItem(KEY, code);
-  $('gate-btn').disabled = true;
-  $('gate-btn').textContent = 'Comprobando…';
   try {
-    await loadHistory(); // no verify endpoint: the first real call checks the code
-    $('code').value = '';
-    $('gate-err').hidden = true;
-    show('home');
-    afterGate();
-    consumeLaunch();
+    await busy($('gate-btn'), 'Comprobando…', loadHistory); // no verify endpoint: the first real call checks the code
   } catch (err) {
-    if (!(err instanceof AuthError)) showGate(err.message);
-  } finally {
-    $('gate-btn').disabled = false;
-    $('gate-btn').textContent = 'Entrar';
+    localStorage.removeItem(KEY); // not in with it yet: a reload must come back to the gate
+    return gate('house', err instanceof AuthError ? 'Ese código no es. Probá de nuevo.' : err.message);
   }
+  $('code').value = '';
+  paintAcct();
+  show('home');
+  afterGate();
+  consumeLaunch();
 });
+
+$('out').addEventListener('click', async () => {
+  if (!confirm('¿Cerrar sesión en este teléfono?')) return;
+  $('out').disabled = true;
+  // While the session still answers: this phone stops getting the account's avisos. Best effort, the server drops a dead subscription anyway.
+  if (avSub) {
+    const { endpoint } = avSub;
+    await avSub.unsubscribe().catch(() => {});
+    await api('/api/push/sub', { endpoint }, 'DELETE').catch(() => {});
+    avSub = null;
+    pushOn = false;
+    paintBell();
+  }
+  try {
+    await api('/api/logout', {});
+  } catch (err) {
+    if (err instanceof AuthError) return; // already out: api() is reloading to the gate
+    // the cookie is the server's to drop: without its answer this phone is still in, and says so
+    $('out').disabled = false;
+    return toast(err.net ? 'No hay conexión: la sesión sigue abierta. Probá de nuevo.' : err.message);
+  }
+  forget();
+});
+// The account changed in another tab: this one starts over instead of mixing two accounts.
+addEventListener('storage', (e) => { if ((e.key === WHO || e.key === KEY) && $('v-gate').hidden) location.reload(); });
 
 /* Cooking (spec 3): one per house, owned by the server. The phone draws from its timestamps, corrected by the server's "now",
    and asks again when a moment passes (the server moves the state on), on coming back, and on every tap. */
@@ -2562,8 +2752,12 @@ async function demoApi(path, body, method) {
   demo.rows = demo.rows || demoSeed();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await wait(250);
+  if (path.startsWith('/api/log')) { // any email and any code get in, except 000000: the wrong-code state, to look at
+    if (body.code === '000000') throw Object.assign(new Error(WRONG), { status: 400 });
+    return {};
+  }
   if (path.startsWith('/api/cook')) return demoCook(path, body, method);
-  if (path === '/api/push') return { key: 'demo', hour: demo.hour ?? 9 };
+  if (path === '/api/push')return { key: 'demo', hour: demo.hour ?? 9 };
   if (path.startsWith('/api/push/')) { // the subscription is pretend: no service worker in the demo
     if (path === '/api/push/settings') { if ('daily' in body) demo.daily = body.daily; if ('hour' in body) demo.hour = body.hour; }
     return path === '/api/push/test' || method === 'DELETE' ? { ok: true } : { daily: demo.daily ?? true, hour: demo.hour ?? 9 };
@@ -2760,16 +2954,25 @@ $('mem-form').addEventListener('submit', async (e) => {
 
 /* Start */
 $('demo').hidden = !DEMO;
-if (localStorage.getItem(KEY)) {
+let flash = ''; // why the last page reloaded to the gate
+try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLASH); } catch {}
+if (localStorage.getItem(KEY) || who) {
   if (!DEMO) try { rows = JSON.parse(localStorage.getItem(CACHE)).map(toRow).filter(Boolean); } catch { rows = null; }
   if (!DEMO) try { today = JSON.parse(localStorage.getItem(TODAY)); } catch { today = null; }
-  show('home');
-  afterGate();
-  const first = loadHistory().catch(() => {}); // checks the stored code in the background; a 401 already bounced to the gate
-  first.then(paintIdeas);
-  if (rows) consumeLaunch(); else first.then(consumeLaunch);
+  comeIn();
+  // The session is a cookie this page cannot read: if it is now another account's, what is on screen is not theirs.
+  // Phones with the house code never ask: they open as always, whatever /api/me does.
+  if (!localStorage.getItem(KEY)) whoAmI().then((me) => {
+    if (me === 401) forget('mail'); else if (me && me.email !== who) forget('', me.email);
+  });
 } else {
-  showGate('');
+  gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash ? 'Se cerró la sesión. Entrá de nuevo.' : '');
+  // Still signed in (the cookie outlived what this phone kept): straight in, unless they already started typing.
+  whoAmI().then((me) => {
+    if (!me || !me.email || $('v-gate').hidden || $('email').value || document.querySelector('#v-gate [data-step="mail"]').hidden) return;
+    arrive(me.email);
+    comeIn();
+  });
 }
 // Back from the background (or the back/forward cache): the slot and the day may have turned while the app slept.
 function resume() {
