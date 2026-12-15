@@ -1,7 +1,7 @@
 {
   "name": "Hornero",
   "short_name": "Hornero",
-  "description": "Qué programa del horno usar para cada plato.",
+  "description": "Cómo usar el horno para cada plato.",
   "lang": "es-AR",
   "start_url": "./",
   "scope": "./",

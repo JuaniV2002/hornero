@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="color-scheme" content="only light">
 <meta name="theme-color" content="#7A4526">
-<meta name="description" content="Qué programa del horno usar para cada plato.">
+<meta name="description" content="Cómo usar el horno para cada plato.">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <!-- default, not black-translucent: since iOS 26.1 that style draws a haze over the top and sizes the installed app one status bar short (unpainted strip under the tab bar) -->
@@ -146,12 +146,14 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
   font:700 15px var(--f-ui);text-shadow:0 -1px 0 rgba(40,15,0,.5);box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 1px 1px rgba(var(--shade),.4)}
 .step-top{display:grid;grid-template-columns:1fr 136px;gap:12px;align-items:center;padding:14px 0}
 .code{font:700 60px/1 var(--f-display);text-shadow:0 1px 0 #fff,0 2px 3px rgba(var(--shade),.18)}
+.code.any{font-size:min(40px,10vw)}
 .pname{margin-top:6px;font-size:15px;line-height:1.3;color:var(--ink-2)}
 .facts{display:grid;grid-template-columns:repeat(3,1fr);border-radius:8px;background:#F6F0DD;box-shadow:inset 0 1px 3px rgba(80,50,20,.22),0 1px 0 #fff}
 .facts div{padding:9px 4px 10px;text-align:center}
 .facts div+div{border-left:1px solid #DDD2B4;box-shadow:inset 1px 0 0 #fff}
 .facts dt{font-size:13.5px;color:var(--ink-2)}
 .facts dd{font:700 23px/1.25 var(--f-display)}
+.facts small{display:block;font:400 13.5px/1.2 var(--f-ui);color:var(--ink-2)}
 .how{margin-top:12px;display:grid;gap:4px;font-size:16px}
 .how li{position:relative;padding-left:16px}
 .how li::before{content:"";position:absolute;left:2px;top:.6em;width:6px;height:6px;border-radius:50%;background:var(--margin)}
@@ -197,6 +199,7 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .oven[data-acc=spit] .rack{display:none}
 .oven .dot{fill:#8C4E28}
 .oven .lv{font:700 11.5px var(--f-ui);fill:#857459;text-anchor:middle}
+.oven.any .lv,.oven.any .dot{display:none}
 .oven .warm{fill:#FF6A1A;opacity:0}
 .oven .lv.on{fill:#fff}
 .oven.heating .warm{animation:warm 9s ease-out forwards}
@@ -310,6 +313,12 @@ li:last-child>.row{border-bottom:0}
 .slip:active{background:#F6F0DD}
 .slip b{flex:none;font:700 25px/1 var(--f-display)}
 .slip b+span{flex:1;min-width:0;font-weight:700;font-size:15.5px}
+/* The smallest phones: a word in place of a code needs the room. */
+@media (max-width:340px){
+  .facts dd{font-size:19px}
+  .slip b{font-size:20px}
+  .slip b+span{font-size:14px}
+}
 
 /* Header: bell and live strip */
 .bell{position:relative;grid-column:3;grid-row:1;justify-self:end;display:grid;place-items:center;width:44px;height:44px;padding:0;border-radius:8px;border:1px solid #3F200D;
@@ -686,7 +695,7 @@ li:last-child>.row{border-bottom:0}
     <div class="ficha wait" id="redit-wait" role="status" hidden>
       <h2>Guardando la receta</h2>
       <span class="sr">Guardando la receta y armando el plan del horno. Tarda unos segundos.</span>
-      <p class="rot" aria-hidden="true"><span>Anotando la receta…</span><span>Viendo cómo va al horno…</span><span>Eligiendo el programa…</span><span>Ya casi…</span></p>
+      <p class="rot" aria-hidden="true"><span>Anotando la receta…</span><span>Viendo cómo va al horno…</span><span>Calculando la temperatura…</span><span>Ya casi…</span></p>
     </div>
   </section>
 
@@ -735,7 +744,7 @@ li:last-child>.row{border-bottom:0}
     <button class="quiet" type="button" id="av-skip" data-close>Seguir sin avisos</button>
   </div>
   <div id="av-ask" hidden>
-    <p>El teléfono suena cuando hay que dar vuelta la comida, cambiar el programa o sacarla. Y a la mañana llega una idea para cocinar.</p>
+    <p>El teléfono suena cuando hay que dar vuelta la comida, cambiar el horno o sacarla. Y a la mañana llega una idea para cocinar.</p>
     <button class="btn btn-main btn-wide" type="button" id="av-on">Activar avisos</button>
     <p class="err" id="av-on-err" hidden>No pude activar los avisos. Probá de nuevo.</p>
     <button class="quiet" type="button" data-close>Ahora no</button>
@@ -745,7 +754,7 @@ li:last-child>.row{border-bottom:0}
     <div class="ficha opts">
       <label class="opt"><span>Idea del día<small>Un plato sugerido cada mañana.</small></span>
         <input class="sw" type="checkbox" role="switch" id="daily-on" disabled></label>
-      <label class="opt"><span>Hora<small>La misma para los dos teléfonos.</small></span>
+      <label class="opt"><span>Hora<small>La misma para todos los teléfonos.</small></span>
         <select class="field" id="daily-hour" disabled></select></label>
     </div>
     <p class="err" id="av-load-err" hidden>No pude cargar los ajustes.</p>
@@ -832,7 +841,7 @@ li:last-child>.row{border-bottom:0}
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
 
-// Copy of PROGRAMS in src/oven.js: [name, what the manual's symbol shows]. t top outer, T top inner, b bottom, r ring, f fan,
+// Copy of PROGRAMS in src/oven.js, then the two of a plan for any oven (GENERAL there): [name, what the manual's symbol shows]. t top outer, T top inner, b bottom, r ring, f fan,
 // s spit turning, d defrost mark.
 const PROGRAMS = {
   P01: ['Convencional con convección', 'Tbf'],
@@ -849,14 +858,21 @@ const PROGRAMS = {
   P12: ['Convección + grill mediano', 'trf'],
   P13: ['Resistencia central + convección', 'rf'],
   P14: ['Descongelar', 'fd'],
+  Horno: ['', 'Tb'],
+  Grill: ['', 'tT'],
 };
+// A plan for any oven, told by its own words: it has no codes nor level letters, and its texts can't talk of programs.
+const isAny = (s) => s.program === 'Horno' || s.program === 'Grill';
 const EL = { t: '.el-top', T: '.el-top2', b: '.el-bot', r: '.el-ring', f: '.fan', s: '.turn', d: '.frost' };
-const LEVELS = { A: 38, B: 52, C: 66, D: 80 }; // y of the load in the oven drawing
+const LEVELS = { A: 38, B: 52, C: 66, D: 80, arriba: 38, medio: 52, abajo: 80 }; // y of the load in the oven drawing
 const ACC = {
   'bandeja lisa': ['tray', 'Bandeja lisa'],
   'bandeja acanalada': ['tray', 'Bandeja acanalada'],
   'rejilla': ['grid', 'Directo sobre la rejilla'],
   'pizzera perforada': ['pan', 'Pizzera perforada'],
+  'bandeja': ['tray', 'Bandeja'],
+  'asadera': ['tray', 'Asadera'],
+  'molde': ['tray', 'Molde'],
   'spiedo': ['spit', 'Spiedo con la espada y su soporte'], // only in plans saved before: they have no spit
 };
 const KEY = 'hornero_code';
@@ -1098,6 +1114,12 @@ function writeIn(box) {
   setTimeout(() => { for (const l of lines) { l.classList.remove('write'); l.style.animationDelay = ''; } }, 1300);
 }
 
+const levelOf = (s) => 'nivel ' + (s.position === 'arriba' || s.position === 'abajo' ? 'de ' : '') + (s.position ?? '?');
+// What to do with the oven to start this step (same as changeTo in src/cook.js).
+const changeTo = (s) => !isAny(s) ? 'Cambiá a ' + s.program : s.program === 'Grill' ? 'Pasá al grill' : 'Cambiá el horno a ' + s.temp_c + ' °C';
+// Many gas ovens have no degrees on the knob.
+const heatWord = (t) => t <= 150 ? 'bajo' : t <= 190 ? 'medio' : t <= 220 ? 'fuerte' : 'máximo';
+
 /* Oven window: every class and offset comes from the lookups above, never from API text. */
 function oven(step) {
   const svg = $('t-oven').content.firstElementChild.cloneNode(true);
@@ -1109,20 +1131,22 @@ function oven(step) {
     svg.classList.add('has-lv');
     svg.querySelector('.load').setAttribute('transform', 'translate(0 ' + lv + ')');
     svg.querySelector('.dot').setAttribute('transform', 'translate(0 ' + lv + ')');
-    svg.querySelector('[data-lv="' + step.position + '"]').classList.add('on');
+    if (isAny(step)) svg.classList.add('any');
+    else svg.querySelector('[data-lv="' + step.position + '"]').classList.add('on');
     svg.dataset.acc = (ACC[step.accessory] || ACC['bandeja lisa'])[0];
   }
   return svg;
 }
 
-function fact(label, value) {
-  const d = h('div');
-  d.append(h('dt', '', label), h('dd', '', value));
+function fact(label, value, word) {
+  const d = h('div'), dd = h('dd', '', value);
+  if (word) dd.append(h('small', '', word));
+  d.append(h('dt', '', label), dd);
   return d;
 }
 
 function stepCard(s, i, total) {
-  const prog = PROGRAMS[s.program];
+  const prog = PROGRAMS[s.program], any = isAny(s);
   const card = h('article', 'ficha step');
   card.setAttribute('aria-label', 'Paso ' + (i + 1) + ' de ' + total);
   const head = h('h3');
@@ -1131,14 +1155,16 @@ function stepCard(s, i, total) {
 
   const top = h('div', 'step-top');
   const left = h('div');
-  left.append(h('p', 'code', String(s.program ?? '?')), h('p', 'pname', prog ? prog[0] : 'Este programa no figura en el horno'));
+  left.append(h('p', any ? 'code any' : 'code', String(s.program ?? '?')));
+  if (!any) left.append(h('p', 'pname', prog ? prog[0] : 'Este programa no figura en el horno'));
   top.append(left, oven(s));
 
   const facts = h('dl', 'facts');
-  facts.append(fact('Temperatura', s.temp_c + ' °C'), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
+  facts.append(fact('Temperatura', s.temp_c + ' °C', any && heatWord(s.temp_c)), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
 
   const how = h('ul', 'how');
   how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
+  if (s.program === 'Horno') how.append(h('li', '', 'Con ventilador, ' + (s.temp_c - 20) + ' °C.'));
   for (const r of Array.isArray(s.reminders) ? s.reminders : []) how.append(h('li', '', 'A los ' + r.at_min + ' min: ' + r.text.charAt(0).toLowerCase() + r.text.slice(1).replace(/\.?$/, '.')));
   if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : s.accessory));
   if (s.note) how.append(h('li', '', s.note));
@@ -1258,7 +1284,7 @@ function slip(st) {
   const b = h('button', 'slip'), go = h('span', 'go', '›');
   b.type = 'button';
   go.setAttribute('aria-hidden', 'true');
-  b.append(h('b', '', String(st.program ?? '?')), h('span', '', st.temp_c + ' °C, ' + st.minutes + ' min, nivel ' + (st.position ?? '?')), h('span', 'sr', 'Ver en el horno'), go);
+  b.append(h('b', '', String(st.program ?? '?')), h('span', '', st.temp_c + ' °C, ' + st.minutes + ' min, ' + levelOf(st)), h('span', 'sr', 'Ver en el horno'), go);
   return b;
 }
 // `slips` off on v-today, where the oven cards follow on the same screen (6.2).
@@ -1319,10 +1345,10 @@ $('plan-tabs').addEventListener('change', () => { scrollTo(0, 0); paintRecipe();
 $('recipe-retry').addEventListener('click', () => getRecipe(current));
 
 // The recipe as a WhatsApp message (*bold*, _italic_, lists) for someone with another oven: temperature and time only,
-// no program, level, accessory or reminder of this one.
+// no program, level, accessory or reminder of this one. The grill is told: every oven calls it that.
 function shareText(dish, r, steps) {
   const one = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-  const heat = (st) => st.temp_c + ' °C, ' + st.minutes + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
+  const heat = (st) => (st.program === 'Grill' ? 'al grill, ' : '') + st.temp_c + ' °C, ' + st.minutes + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
   const out = ['*' + one(dish) + '*'];
   if (r.servings) out.push('_Rinde ' + one(r.servings) + '._');
   if (r.ingredients.length) {
@@ -1347,7 +1373,8 @@ function shareText(dish, r, steps) {
     out.push('', '*En el horno*');
     for (const st of rest) out.push('- ' + (st.purpose ? one(st.purpose) + ': ' : '') + heat(st) + '.');
   }
-  if (steps.length) out.push('', '_Tiempos de un horno con ventilador: en uno común puede tardar unos minutos más. Fijate antes de sacarlo._');
+  if (steps.length) out.push('', steps.some(isAny) ? '_Tiempos de un horno común, sin ventilador. Cada horno calienta distinto: fijate antes de sacarlo._'
+    : '_Tiempos de un horno con ventilador: en uno común puede tardar unos minutos más. Fijate antes de sacarlo._');
   const links = (Array.isArray(r.sources) ? r.sources : []).map((x) => {
     try { const u = new URL(String(x && x.url)); return u.protocol === 'https:' ? '- ' + (one(x.title) || u.hostname) + ': ' + u.href : null; } catch { return null; }
   }).filter(Boolean);
@@ -1474,9 +1501,9 @@ async function adjusted(id) {
 }
 
 /* Ask */
-const WAITING_IDEAS = ['Pensando qué les puede gustar…', 'Mirando qué hay de estación…', 'Revisando sus recetas…', 'Buscando algo rico para el horno…'];
-const WAITING = ['Leyendo el manual del horno…', 'Eligiendo el programa…', 'Calculando temperatura y tiempo…', 'Viendo en qué nivel va…'];
-const WAITING_FRIDGE = ['Mirando qué tienen…', 'Pensando qué sale en el horno…', 'Eligiendo las mejores ideas…'];
+const WAITING_IDEAS = ['Pensando qué te puede gustar…', 'Mirando qué hay de estación…', 'Revisando tus recetas…', 'Buscando algo rico para el horno…'];
+const WAITING = ['Pensando cómo va al horno…', 'Eligiendo los pasos…', 'Calculando temperatura y tiempo…', 'Viendo en qué nivel va…'];
+const WAITING_FRIDGE = ['Mirando qué tenés…', 'Pensando qué sale en el horno…', 'Eligiendo las mejores ideas…'];
 function setAsking(on, dish, texts = WAITING) {
   $('ask').hidden = on;
   const wait = $('wait');
@@ -2252,7 +2279,7 @@ function paintCook() {
     scheduled: (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(c.ends_at),
     preheat: 'Precalentando',
     wait_food: steps[0].preheat_min > 0 ? 'Meté la comida' : 'Prendé el horno y meté la comida',
-    wait_change: 'Cambiá el programa',
+    wait_change: isAny(s) ? changeTo(s) : 'Cambiá el programa',
     paused: 'En pausa',
     done: 'Se cumplió el tiempo',
   }[st] || (steps.length > 1 ? 'Paso ' + (c.step + 1) + ' de ' + steps.length + ': ' : '') + (s.purpose || 'Cocción'));
@@ -2261,7 +2288,7 @@ function paintCook() {
   if (st === 'run') { // always the nearest event
     const r = rems(s)[c.rem], at = cookNextAt(c), n = steps[c.step + 1], ms = at - now;
     setNext(ms < MIN ? 'En menos de 1 min: ' : 'En ' + Math.floor(ms / MIN) + ' min: ',
-      r && at < c.ends_at ? lowFirst(r.text) : n ? 'cambiar a ' + n.program + ', ' + n.temp_c + ' °C, nivel ' + n.position : 'listo');
+      r && at < c.ends_at ? lowFirst(r.text) : n ? (n.program === 'Grill' ? 'pasar al grill, ' : 'cambiar a ' + (isAny(n) ? '' : n.program + ', ')) + n.temp_c + ' °C, ' + levelOf(n) : 'listo');
   } else {
     setNext({ scheduled: 'Para comer a las ' + hhmm(c.ready_by), preheat: 'Después: meter la comida', paused: 'Los avisos también están en pausa', done: 'Ya se puede sacar del horno' }[st] || 'El reloj arranca cuando toques el botón');
   }
@@ -2297,7 +2324,7 @@ function paintCook() {
 
   const go = $('cook-go');
   go.hidden = st === 'run';
-  go.textContent = { scheduled: 'Empezar ya', preheat: 'Ya está en el horno', wait_food: 'Ya está en el horno', wait_change: 'Ya cambié el programa', paused: 'Seguir',
+  go.textContent = { scheduled: 'Empezar ya', preheat: 'Ya está en el horno', wait_food: 'Ya está en el horno', wait_change: isAny(s) ? 'Ya lo cambié' : 'Ya cambié el programa', paused: 'Seguir',
     done: c.plan_id != null ? 'Anotar cómo salió' : 'Cerrar' }[st] || '';
   go.classList.toggle('btn-main', st !== 'preheat' && st !== 'scheduled'); // cream while the oven heats: the food can go in early
   const hint = st === 'scheduled' ? 'Te avisamos cuando sea la hora.' : st === 'preheat' ? '¿Ya está caliente? Meté la comida y tocá el botón.'
@@ -2324,7 +2351,7 @@ function paintLive() {
   live.hidden = !c || !$('v-cook').hidden || !$('v-gate').hidden;
   if (live.hidden) return;
   const s = c.plan.steps[c.step], st = c.state;
-  setText('live-text', { scheduled: 'Prendé el horno a las ' + hhmm(c.ends_at), preheat: 'Precalentando', wait_food: 'Meté la comida', wait_change: 'Cambiá a ' + s.program, paused: 'En pausa', done: 'Listo: ' + lowFirst(c.dish) }[st] || c.dish);
+  setText('live-text', { scheduled: 'Prendé el horno a las ' + hhmm(c.ends_at), preheat: 'Precalentando', wait_food: 'Meté la comida', wait_change: changeTo(s), paused: 'En pausa', done: 'Listo: ' + lowFirst(c.dish) }[st] || c.dish);
   const t = st === 'paused' ? c.left_ms : st === 'preheat' || st === 'run' ? c.ends_at - srvNow() : null;
   $('live-time').hidden = t == null;
   setText('live-time', t == null ? '' : fmt(t));

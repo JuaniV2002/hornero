@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { handle, dailyPush, scheduled } from "../src/index.js";
 import { begin, advance, apply, nextAlarm, withCooking, NUDGE_MS, ASK_MS, hhmm } from "../src/cook.js";
 import { encrypt, vapidAuth, publicKey, b64u, unb64u, pushAll } from "../src/push.js";
-import { cleanPlan, RESPONSE_SCHEMA } from "../src/oven.js";
+import { AURORA, cleanPlan, RESPONSE_SCHEMA } from "../src/oven.js";
 
 const CODE = "test-code";
 const MIN = 60_000;
@@ -117,6 +117,18 @@ test("cook: a whole cooking, every push in order with the spec's words", () => {
   ]);
 });
 
+test("cook: the pushes of a plan for any oven say what to do, with no codes", () => {
+  const plan = twoSteps();
+  Object.assign(plan.steps[0], { program: "Horno", position: "medio", preheat_min: 0, reminders: [] });
+  plan.steps.splice(1, 1, { ...plan.steps[0], temp_c: 220, position: "abajo", minutes: 10 }, { ...plan.steps[0], program: "Grill", temp_c: 230, position: "arriba", minutes: 5 });
+  const said = (c, t) => advance(c, t).pushes.map((p) => [p.title, p.body]);
+  const total = 65 * MIN, later = begin({ ...snap(plan), ready_by: total + MIN }, 0);
+  assert.match(said(later, MIN)[0][1], /: Horno, 200 °C, nivel medio\. Para comer/);
+  const run = (step) => ({ ...begin(snap(plan), 0), state: "run", step, ends_at: 0 });
+  assert.deepEqual(said(run(0), 0), [["Cambiá el horno a 220 °C", "220 °C, nivel de abajo, 10 min. Tocá cuando lo cambies."]]);
+  assert.deepEqual(said(run(1), NUDGE_MS), [["Pasá al grill", "230 °C, nivel de arriba, 5 min. Tocá cuando lo cambies."], ["¿Ya cambiaste el horno?", "El reloj está esperando."]]);
+});
+
 test("cook: no preheat waits for the food at once; go during preheat starts the clock early", () => {
   const plan = twoSteps();
   plan.steps[0].preheat_min = 0;
@@ -215,12 +227,12 @@ test("plan reminders: in the schema, kept when inside the step, dropped when not
   const p = twoSteps();
   p.steps[0].reminders = [{ at_min: 50, text: "Fuera" }, { at_min: 30, text: " Rotá la bandeja " }, { at_min: 10, text: "x".repeat(60) }, { at_min: 0, text: "Antes" }];
   p.steps[1].reminders = [];
-  const out = cleanPlan(p);
+  const out = cleanPlan(p, AURORA);
   assert.deepEqual(out.steps[0].reminders, [{ at_min: 10, text: "x".repeat(40) }, { at_min: 30, text: "Rotá la bandeja" }]);
   assert.equal("reminders" in out.steps[1], false);
   delete p.steps[0].reminders;
-  assert.equal("reminders" in cleanPlan(p).steps[0], false);
-  assert.equal(cleanPlan({ ...p, steps: [{ ...p.steps[0], reminders: "no" }] }), null);
+  assert.equal("reminders" in cleanPlan(p, AURORA).steps[0], false);
+  assert.equal(cleanPlan({ ...p, steps: [{ ...p.steps[0], reminders: "no" }] }, AURORA), null);
 });
 
 // ---- Web Push ----

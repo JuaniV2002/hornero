@@ -36,6 +36,11 @@ export function begin(snap, now) {
   return { ...base, ...firstState(snap.plan, now) };
 }
 
+// Plans for any oven say "Horno" or "Grill", and "arriba", "medio" or "abajo": said as people do. The household's say its own codes.
+const levelOf = (s) => `nivel ${/^(arriba|abajo)$/.test(s.position) ? "de " : ""}${s.position}`;
+const changeTo = (s) => (s.program === "Grill" ? "Pasá al grill" : `Cambiá el horno a ${s.program === "Horno" ? `${s.temp_c} °C` : s.program}`);
+const changedYet = (s) => (/^(Horno|Grill)$/.test(s.program) ? "¿Ya cambiaste el horno?" : `¿Ya cambiaste a ${s.program}?`);
+
 // Everything due up to `now`: the new cooking and the pushes it owes, in order.
 export function advance(cook, now) {
   const c = { ...cook };
@@ -47,7 +52,7 @@ export function advance(cook, now) {
       Object.assign(c, firstState(c.plan, c.ends_at));
       const s = c.plan.steps[0];
       push(c.state === "preheat" ? "Prendé el horno" : "Prendé el horno y meté la comida",
-        `${c.dish}: ${s.program}, ${s.temp_c} °C, nivel ${s.position}. Para comer a las ${hhmm(c.ready_by)}.`);
+        `${c.dish}: ${s.program}, ${s.temp_c} °C, ${levelOf(s)}. Para comer a las ${hhmm(c.ready_by)}.`);
       continue;
     }
     if (c.state === "preheat" && now >= c.ends_at) {
@@ -57,7 +62,7 @@ export function advance(cook, now) {
     }
     if ((c.state === "wait_food" || c.state === "wait_change") && !c.nudged && now >= c.since + NUDGE_MS) {
       c.nudged = true;
-      push(c.state === "wait_food" ? "¿Ya está en el horno?" : `¿Ya cambiaste a ${c.plan.steps[c.step].program}?`, "El reloj está esperando.");
+      push(c.state === "wait_food" ? "¿Ya está en el horno?" : changedYet(c.plan.steps[c.step]), "El reloj está esperando.");
       continue;
     }
     if (c.state === "run") {
@@ -67,7 +72,7 @@ export function advance(cook, now) {
         const next = c.plan.steps[c.step + 1];
         if (next) {
           Object.assign(c, { state: "wait_change", step: c.step + 1, rem: 0, since: c.ends_at, ends_at: null, nudged: false });
-          push(`Cambiá el horno a ${next.program}`, `${next.temp_c} °C, nivel ${next.position}, ${next.minutes} min. Tocá cuando lo cambies.`);
+          push(changeTo(next), `${next.temp_c} °C, ${levelOf(next)}, ${next.minutes} min. Tocá cuando lo cambies.`);
         } else {
           Object.assign(c, { state: "done", done_at: c.ends_at, ends_at: null }); // when it finished, even if the alarm is late
           push(`Listo: ${low(c.dish)}`, "Se cumplió el tiempo. Ya se puede sacar del horno.");

@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle, cron, dailyPush, remember } from "../src/index.js";
 import { withCooking } from "../src/cook.js";
+import { AURORA, GENERAL, cleanPlan } from "../src/oven.js";
 import { b64u, pushAll } from "../src/push.js";
 
 const CODE = "test-code";
@@ -111,9 +112,9 @@ function cookObject(Cook, env) {
 }
 
 // Acts as a phone of a house: house 1 with the household's code, any other with the cookie of a user of its own.
-const as = (env, house) => async (method, path, body, make = () => assert.fail("no model call expected")) => {
+const as = (env, house) => async (method, path, body, make = () => assert.fail("no model call expected"), ctx) => {
   const headers = house === 1 ? { "X-Hornero-Code": CODE } : { Cookie: `__Host-hornero=${signedIn(env, house)}`, Origin: "http://x" };
-  const res = await handle(new Request(`http://x${path}`, { method, headers, body: body === undefined ? undefined : json(body) }), env, make);
+  const res = await handle(new Request(`http://x${path}`, { method, headers, body: body === undefined ? undefined : json(body) }), env, make, ctx);
   return { status: res.status, body: await res.json() };
 };
 function signedIn(env, house) {
@@ -139,9 +140,14 @@ const plan = (dish) => ({
   steps: [{ program: "P01", purpose: "Cocción", temp_c: 200, minutes: 40, position: "B", preheat_min: 10, accessory: "bandeja lisa", note: "" }],
   tip: "Dejalo reposar.",
 });
+// The same for an account: a plan for any oven.
+const anyPlan = (dish) => ({ ...plan(dish), steps: [
+  { program: "Horno", purpose: "Cocción", temp_c: 180, minutes: 40, position: "medio", preheat_min: 10, accessory: "asadera", note: "" },
+  { program: "Grill", purpose: "Dorar", temp_c: 220, minutes: 5, position: "arriba", preheat_min: 0, accessory: "asadera", note: "Si no tenés grill, dejalo unos minutos más arriba." },
+] });
 const recipe = (item) => ({ servings: "4", ingredients: [{ qty: "", unit: "", item }], steps: [{ text: "Al horno.", oven: 0 }] });
-const dayData = (dish, id = null) => ({
-  idea: { id, dish, plan: plan(dish), recipe: recipe("harina") },
+const dayData = (dish, id = null, made = plan) => ({
+  idea: { id, dish, plan: made(dish), recipe: recipe("harina") },
   slots: Object.fromEntries(["manana", "mediodia", "tarde", "noche"].map((s) => [s, [1, 2, 3].map((n) => ({ dish: `${dish} ${s} ${n}`, id }))])),
 });
 // Answers every call with one reply and keeps what it was asked.
@@ -203,7 +209,7 @@ test("houses: no route of B sees, changes or deletes what A has", async (t) => {
     await call(404, "POST", "/api/cook", { id });
   }
   // the same dish A asked for is asked again for B, with nothing of A in the question
-  const ai = model(plan("Tarta"));
+  const ai = model(anyPlan("Tarta"));
   for (const body of [{ dish: "Tarta SECRETO" }, { dish: "Tarta SECRETO", fresh: true, id: 1 }]) {
     const n = ai.asked.length;
     const r = await b("POST", "/api/suggest", body, ai.make);
@@ -219,7 +225,7 @@ test("houses: no route of B sees, changes or deletes what A has", async (t) => {
   // today: A's idea is not B's, and the shared one is asked with nothing of A
   await call(404, "POST", "/api/today/save", { day: DAY });
   await call(404, "POST", "/api/cook", { day: DAY });
-  const shared = model(dayData("Fainá", 1)); // a model that names a recipe id nobody gave it
+  const shared = model(dayData("Fainá", 1, anyPlan)); // a model that names a recipe id nobody gave it
   const got = await call(200, "GET", "/api/today", undefined, shared.make);
   assert.equal(got.idea.dish, "Fainá");
   assert.equal(got.idea.row_id, null);
@@ -350,7 +356,8 @@ test("daily: personal houses get their own idea, the rest share one a day, made 
   clock(t, Date.parse("2026-12-10T08:00:00Z"));
   const env = await fakeEnv();
   const owners = () => env.db.prepare("SELECT house_id FROM house_daily WHERE data IS NOT NULL ORDER BY house_id").all().map((r) => r.house_id);
-  const ai = model(dayData("Fainá"));
+  // each idea with a plan for its oven
+  const ai = { make: (...k) => ({ beta: { messages: { create: (p) => model(dayData("Fainá", null, p.system[0].text === AURORA.daily ? plan : anyPlan)).make(...k).beta.messages.create(p) } } }) };
   await cron(Date.now(), env, ai.make);
   assert.deepEqual(owners(), [1]);
   env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0), (3, 0)");
@@ -371,7 +378,7 @@ test("daily: the household's idea failing does not stop the shared one, and the 
   const env = await fakeEnv();
   env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0)");
   let n = 0; // the first house's call, and the one without web search
-  const make = () => ({ beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: n++ < 2 ? "{}" : json(dayData("Fainá")) }] }) } } });
+  const make = () => ({ beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: n++ < 2 ? "{}" : json(dayData("Fainá", null, anyPlan)) }] }) } } });
   await assert.rejects(cron(Date.now(), env, make), /daily failed/);
   assert.deepEqual(env.db.prepare("SELECT house_id FROM house_daily WHERE data IS NOT NULL").all().map((r) => r.house_id), [0]);
 });
@@ -515,7 +522,7 @@ const OWN = ["POST", "/api/history", { dish: "Mía", servings: "", ingredients: 
 test("cap: an account gets 2 recipes, the third is refused before the model, and what it has stays free", async (t) => {
   clock(t);
   const { env, b } = await twoHouses();
-  for (const d of ["Pan", "Flan"]) assert.equal((await b(...ask(d), model(plan(d)).make)).status, 200);
+  for (const d of ["Pan", "Flan"]) assert.equal((await b(...ask(d), model(anyPlan(d)).make)).status, 200);
   assert.deepEqual(usage(env, 2), { recipes_left: 0, calls_day: DAY, calls: 2 });
   for (const body of [ask("Tarta"), ask("Pan", { fresh: true })]) {
     const res = await b(...body);
@@ -526,7 +533,7 @@ test("cap: an account gets 2 recipes, the third is refused before the model, and
   assert.deepEqual([again.status, again.body.cached], [200, true]);
   // Writing the recipe of a plan it has, and saving its own, take none.
   assert.equal((await b("POST", `/api/history/${again.body.id}/recipe`, undefined, model(recipe("harina")).make)).status, 200);
-  assert.equal((await b(...OWN, model(plan("Mía")).make)).status, 200);
+  assert.equal((await b(...OWN, model(anyPlan("Mía")).make)).status, 200);
   assert.deepEqual(usage(env, 2), { recipes_left: 0, calls_day: DAY, calls: 7 }); // the recipe searches: it counts as 4
 });
 
@@ -559,7 +566,7 @@ test("cap: two requests at once on the last recipe save one", async (t) => {
   const make = () => ({ beta: { messages: { create: async () => {
     if (++asked === 2) open();
     await both;
-    return { stop_reason: "end_turn", content: [{ type: "text", text: json(plan("Pan")) }] };
+    return { stop_reason: "end_turn", content: [{ type: "text", text: json(anyPlan("Pan")) }] };
   } } } });
   const res = await Promise.all([b(...ask("Pan"), make), b(...ask("Flan"), make)]);
   assert.deepEqual(res.map((r) => r.status).sort(), [200, 402]);
@@ -575,7 +582,7 @@ test("cap: the same dish asked twice at once is charged and stored once", async 
   const make = () => ({ beta: { messages: { create: async () => {
     if (++asked === 2) open();
     await both;
-    return { stop_reason: "end_turn", content: [{ type: "text", text: json(plan("Pan")) }] };
+    return { stop_reason: "end_turn", content: [{ type: "text", text: json(anyPlan("Pan")) }] };
   } } } });
   const res = await Promise.all([b(...ask("Pan"), make), b(...ask("Pan"), make)]);
   assert.deepEqual(res.map((r) => r.status), [200, 200]);
@@ -587,10 +594,10 @@ test("cap: the same dish asked twice at once is charged and stored once", async 
 test("cap: a plan that can't be stored costs no recipe, asked new or again", async (t) => {
   clock(t);
   const { env, b } = await twoHouses();
-  assert.equal((await b(...ask("Pan"), model(plan("Pan")).make)).status, 200);
+  assert.equal((await b(...ask("Pan"), model(anyPlan("Pan")).make)).status, 200);
   env.db.exec("CREATE TRIGGER no_insert BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'full'); END; CREATE TRIGGER no_update BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT, 'full'); END");
   for (const args of [ask("Flan"), ask("Pan", { fresh: true })]) {
-    const status = await b(...args, model(plan("Pan")).make).then((r) => r.status, () => 500);
+    const status = await b(...args, model(anyPlan("Pan")).make).then((r) => r.status, () => 500);
     assert.equal(status, 500);
     assert.equal(usage(env, 2).recipes_left, 1);
   }
@@ -611,9 +618,9 @@ test("cap: the shared idea counts for the account that asks for it, and past the
 test("cap: past the day's calls every route that asks the model refuses, until the next day", async (t) => {
   clock(t);
   const { env, b } = await twoHouses();
-  const { body: { id } } = await b(...ask("Pan"), model(plan("Pan")).make);
+  const { body: { id } } = await b(...ask("Pan"), model(anyPlan("Pan")).make);
   set(env, 2, 2, CALLS_A_DAY - 1);
-  assert.equal((await b(...OWN, model(plan("Mía")).make)).status, 200); // the last one
+  assert.equal((await b(...OWN, model(anyPlan("Mía")).make)).status, 200); // the last one
   const routes = [ask("Flan"), OWN, ["POST", "/api/ideas", { items: "papas" }], ["POST", "/api/recipe/read", { text: "Pan: harina" }], ["POST", `/api/history/${id}/recipe`]];
   for (const [method, path, body] of routes) {
     const res = await b(method, path, body);
@@ -633,7 +640,7 @@ test("cap: past the day's calls every route that asks the model refuses, until t
   assert.equal(env.db.prepare("SELECT note FROM history WHERE id = ?").get(id).note, "salió seco");
 
   t.mock.timers.setTime(NOON + 864e5);
-  assert.deepEqual(await note("salió muy seco", model(plan("Pan")).make), [200, true]);
+  assert.deepEqual(await note("salió muy seco", model(anyPlan("Pan")).make), [200, true]);
   assert.equal((await b("POST", `/api/history/${id}/recipe`, undefined, model(recipe("harina")).make)).status, 200);
   assert.deepEqual(usage(env, 2), { recipes_left: 2, calls_day: "2026-12-11", calls: 5 });
 });
@@ -645,7 +652,7 @@ test("cap: all the accounts together have a daily limit too; the household neith
   for (let id = 10; id < 18; id++) add.run(id, id === 17 ? "2026-01-01" : DAY); // 7 x 25 today; the old day's 25 don't count
   set(env, 1, 2, 5000);
   set(env, 2, 2, 24); // 199 in all
-  assert.equal((await b(...ask("Pan"), model(plan("Pan")).make)).status, 200); // the 200th
+  assert.equal((await b(...ask("Pan"), model(anyPlan("Pan")).make)).status, 200); // the 200th
   const busy = /^Hoy Hornero recibió demasiados pedidos/;
   for (const args of [ask("Flan"), ["GET", "/api/today"]]) {
     const no = await b(...args);
@@ -656,4 +663,107 @@ test("cap: all the accounts together have a daily limit too; the household neith
   set(env, 2, 2, CALLS_A_DAY); // past both: told about its own
   assert.match((await b(...ask("Flan"))).body.error, /^Llegaste al máximo/);
   assert.equal((await a(...ask("Flan"), model(plan("Flan")).make)).status, 200);
+});
+
+// ---- which oven a house's plans are for ----
+
+// What each route that asks the model sends for a house: system prompt, schema and question. `made` is the plan it answers.
+async function asksOf(t, house, made) {
+  clock(t);
+  const env = await fakeEnv(), out = {};
+  if (house !== 1) env.db.prepare("INSERT INTO houses (id, personal, recipes_left) VALUES (?, 0, 9)").run(house);
+  env.db.prepare("INSERT OR REPLACE INTO house_memory (house_id, lines, rev) VALUES (?, ?, 1)").run(house, json([{ text: "El horno es a gas.", mine: true }]));
+  const runs = [], headers = house === 1 ? { "X-Hornero-Code": CODE } : { Cookie: `__Host-hornero=${signedIn(env, house)}`, Origin: "http://x" };
+  const call = async (name, reply, method, path, body) => {
+    const asked = (out[name] = []);
+    const make = () => ({ beta: { messages: { create: async (p) => {
+      asked.push({ system: p.system[0].text, schema: json(p.output_config.format?.schema), content: p.messages[0].content });
+      if (p.tools) throw new Error("no search"); // asked again without it: both questions are seen
+      return { stop_reason: "end_turn", content: [{ type: "text", text: json(reply) }] };
+    } } } });
+    const res = await handle(new Request(`http://x${path}`, { method, headers, body: body && json(body) }), env, make, { waitUntil: (p) => runs.push(p) });
+    const data = await res.json();
+    await Promise.all(runs.splice(0));
+    assert.equal(res.status, 200, `${name}: ${json(data)}`);
+    return data;
+  };
+  const { id } = await call("plan", made, ...ask("Pan"));
+  await call("recipe", recipe("harina"), "POST", `/api/history/${id}/recipe`);
+  await call("note", made, "POST", `/api/history/${id}`, { note: "salió seco" });
+  await call("again", made, ...ask("Pan", { fresh: true, id }));
+  const own = await call("own", made, ...OWN);
+  await call("own note", made, "POST", `/api/history/${own.id}`, { note: "salió crudo" });
+  await call("ideas", { ideas: [{ dish: "Tortilla", why: "Con papas.", missing: "" }], note: "" }, "POST", "/api/ideas", { items: "papas" });
+  await call("today", { ...dayData("Fainá"), idea: { ...dayData("Fainá").idea, plan: made } }, "GET", "/api/today");
+  return out;
+}
+
+// Hashes of what the household's routes sent before accounts had an oven of their own: not one byte may change by accident.
+// A wanted change to its prompts changes them here too.
+const HOUSEHOLD = {
+  plan: "56d0c1efde455e36", recipe: "dd9cdbd7be01454a", note: "603734dbf08dd10f", again: "f3a9f5b9e822d405",
+  own: "cf8597a91efe522d", "own note": "93d06e642f088866", ideas: "6437651333492801", today: "bfbf5192fe799217",
+};
+test("oven: the household's questions to the model are the ones it always had", async (t) => {
+  const asks = await asksOf(t, 1, plan("Pan"));
+  assert.deepEqual(Object.fromEntries(Object.entries(asks).map(([k, v]) => [k, createHash("sha256").update(json(v)).digest("hex").slice(0, 16)])), HOUSEHOLD);
+});
+
+test("oven: every question for an account is for any oven, with nothing of the household's", async (t) => {
+  const asks = await asksOf(t, 2, anyPlan("Pan"));
+  const plans = { system: GENERAL.system, schema: json(GENERAL.schema) };
+  const sent = { plan: plans, again: plans, note: plans, own: plans, "own note": plans, recipe: { system: GENERAL.recipe }, ideas: { system: GENERAL.ideas }, today: { system: GENERAL.daily, schema: json(GENERAL.dailySchema) } };
+  assert.deepEqual(Object.keys(asks).sort(), Object.keys(sent).sort());
+  for (const [route, want] of Object.entries(sent)) {
+    assert.ok(asks[route].length, route);
+    for (const a of asks[route]) {
+      assert.equal(a.system, want.system, route);
+      if (want.schema) assert.equal(a.schema, want.schema, route);
+      assert.doesNotMatch(json(a), /Aurora|QUNUQ|\bP(0\d|1[0-4])\b|A-D|nivel [A-D]\b|spiedo|pizzera|matrimonio|manual|panel|30 ?%|horno rápido|acanalada/i, route);
+    }
+  }
+  assert.match(json(asks.own), /100-250 °C/);
+  assert.match(json(asks.plan), /El horno es a gas\./); // what the kitchen's memory says of its oven goes along
+});
+
+test("oven: a plan for the other oven is refused", async (t) => {
+  clock(t);
+  const { env, a, b } = await twoHouses();
+  assert.equal((await b(...ask("Pan"), model(plan("Pan")).make)).status, 502);
+  assert.equal((await b(...OWN, model(plan("Mía")).make)).status, 502);
+  assert.equal((await b("GET", "/api/today", undefined, model(dayData("Fainá")).make)).status, 502);
+  assert.equal((await a(...ask("Flan"), model(anyPlan("Flan")).make)).status, 502);
+  assert.deepEqual(usage(env, 2).recipes_left, 2);
+  assert.ok(cleanPlan(plan("Pan"), AURORA) && cleanPlan(anyPlan("Pan"), GENERAL));
+});
+
+test("oven: an account's plan from before, in the household's words, still opens, cooks and takes a note", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses(), old = plan("Budín"), runs = [];
+  env.db.prepare("INSERT INTO history (id, house_id, dish, quantity, plan, dish_key, quantity_key, favorite) VALUES (90, 2, 'Budín', '', ?, 'budín', '', 1)").run(json(old));
+  const stored = () => JSON.parse(env.db.prepare("SELECT plan FROM history WHERE id = 90").get().plan);
+  const list = await b("GET", "/api/history");
+  assert.equal(list.status, 200);
+  assert.match(json(list.body), /Budín/);
+  assert.equal((await b("POST", "/api/cook", { id: 90 })).status, 200);
+  assert.deepEqual(stored(), old); // nothing above touched it
+  assert.equal((await b("POST", "/api/history/90", { note: "salió seco" }, model(anyPlan("Budín")).make, { waitUntil: (p) => runs.push(p) })).status, 200);
+  await Promise.all(runs);
+  assert.deepEqual(stored().steps.map((s) => s.program), ["Horno", "Grill"]);
+});
+
+test("oven: the limits of a plan for any oven; the grill only browns at the end", () => {
+  const [horno, grill] = anyPlan("Pan").steps;
+  const ok = (...steps) => !!cleanPlan({ ...anyPlan("Pan"), steps }, GENERAL);
+  assert.ok(ok(horno) && ok(horno, grill) && ok({ ...horno, temp_c: 100 }) && ok({ ...horno, temp_c: 250, minutes: 300 }));
+  for (const bad of [{ temp_c: 99 }, { temp_c: 251 }, { minutes: 301 }, { preheat_min: 31 }, { position: "B" }, { accessory: "bandeja lisa" }, { program: "P01" }]) assert.equal(ok({ ...horno, ...bad }), false, json(bad));
+  for (const steps of [[grill], [grill, horno], [horno, grill, horno], [horno, horno, horno, horno, horno]]) assert.equal(ok(...steps), false);
+  const long = cleanPlan({ ...anyPlan("Pan"), steps: [{ ...horno, minutes: 40 }, { ...grill, minutes: 300, preheat_min: 30 }] }, GENERAL).steps;
+  assert.deepEqual(long.map((s) => [s.minutes, s.preheat_min]), [[40, horno.preheat_min], [10, 0]]);
+});
+
+test("oven: the page knows every word of a plan for any oven", () => {
+  const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const of = (name) => new Function(`return ${page.match(new RegExp(`^const ${name} = (\\{.*?\\});`, "ms"))[1]}`)();
+  for (const [name, words] of [["PROGRAMS", GENERAL.programs], ["LEVELS", GENERAL.positions], ["ACC", GENERAL.accessories]]) for (const w of words) assert.ok(Object.hasOwn(of(name), w), `${name} ${w}`);
 });

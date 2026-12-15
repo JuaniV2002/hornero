@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle } from "../src/index.js";
-import { SYSTEM_PROMPT, RESPONSE_SCHEMA, validatePlan, RECIPE_PROMPT, RECIPE_SCHEMA, READ_PROMPT, READ_SCHEMA } from "../src/oven.js";
+import { AURORA, SYSTEM_PROMPT, RESPONSE_SCHEMA, validatePlan, RECIPE_PROMPT, RECIPE_SCHEMA, READ_PROMPT, READ_SCHEMA } from "../src/oven.js";
 
 const CODE = "test-code";
 
@@ -280,13 +280,13 @@ test("suggest: fallback block after a first text block -> plan comes from the la
 });
 
 test("validatePlan: inherited program names and non-string text fields are rejected", () => {
-  assert.equal(validatePlan(plan()), true);
-  for (const program of ["constructor", "toString", "__proto__", "hasOwnProperty"]) assert.equal(validatePlan(plan({ program })), false, program);
-  for (const k of ["dish", "tip", "assumption"]) assert.equal(validatePlan({ ...plan(), [k]: 1 }), false, k);
-  assert.equal(validatePlan({ ...plan(), tip: undefined }), false);
-  assert.equal(validatePlan(plan({ purpose: null })), false);
-  assert.equal(validatePlan(plan({ note: 3 })), false);
-  assert.equal(validatePlan({ ...plan(), steps: [null] }), false);
+  assert.equal(validatePlan(plan(), AURORA), true);
+  for (const program of ["constructor", "toString", "__proto__", "hasOwnProperty"]) assert.equal(validatePlan(plan({ program }), AURORA), false, program);
+  for (const k of ["dish", "tip", "assumption"]) assert.equal(validatePlan({ ...plan(), [k]: 1 }, AURORA), false, k);
+  assert.equal(validatePlan({ ...plan(), tip: undefined }, AURORA), false);
+  assert.equal(validatePlan(plan({ purpose: null }), AURORA), false);
+  assert.equal(validatePlan(plan({ note: 3 }), AURORA), false);
+  assert.equal(validatePlan({ ...plan(), steps: [null] }, AURORA), false);
 });
 
 test("accessories: no spit anywhere the model can choose it; the pizzera only up to 210 °C", async () => {
@@ -295,11 +295,11 @@ test("accessories: no spit anywhere the model can choose it; the pizzera only up
   assert.match(SYSTEM_PROMPT, /No tienen espada de spiedo/);
   assert.match(SYSTEM_PROMPT, /pizzera perforada aguanta hasta 210 °C/);
   assert.doesNotMatch(SYSTEM_PROMPT, /Admite spiedo|espada de spiedo con soporte/);
-  assert.equal(validatePlan(plan({ accessory: "pizzera perforada", temp_c: 210 })), true);
-  assert.equal(validatePlan(plan({ accessory: "pizzera perforada", temp_c: 211 })), false);
-  assert.equal(validatePlan(plan({ accessory: "bandeja lisa", temp_c: 280 })), true);
-  for (const program of ["P05", "P09", "P10", "P11"]) assert.equal(validatePlan(plan({ program, accessory: "spiedo" })), false, program);
-  assert.equal(validatePlan(plan({ program: "P10", accessory: "rejilla" })), true); // the programs stay
+  assert.equal(validatePlan(plan({ accessory: "pizzera perforada", temp_c: 210 }), AURORA), true);
+  assert.equal(validatePlan(plan({ accessory: "pizzera perforada", temp_c: 211 }), AURORA), false);
+  assert.equal(validatePlan(plan({ accessory: "bandeja lisa", temp_c: 280 }), AURORA), true);
+  for (const program of ["P05", "P09", "P10", "P11"]) assert.equal(validatePlan(plan({ program, accessory: "spiedo" }), AURORA), false, program);
+  assert.equal(validatePlan(plan({ program: "P10", accessory: "rejilla" }), AURORA), true); // the programs stay
 
   const env = fakeEnv();
   const res = await handle(req("/api/suggest", { method: "POST", body: { dish: "pizza" } }), env, fakeClient(ok(plan({ accessory: "pizzera perforada", temp_c: 210, minutes: 18 }))).make);
@@ -2597,7 +2597,7 @@ test("phone: a dish set by the app (example button) clears the old options at on
 
 test("share: the recipe as a WhatsApp message keeps temperature and time, never program, level, accessory or note", () => {
   const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  const shareText = new Function(`${page.match(/^function shareText\(.*?^}$/ms)[0]} return shareText;`)();
+  const shareText = new Function(`${page.match(/^const isAny = .*$/m)[0]} ${page.match(/^function shareText\(.*?^}$/ms)[0]} return shareText;`)();
   const steps = [
     { program: "P01", purpose: "Cocción", temp_c: 180, minutes: 35, position: "C", preheat_min: 10, accessory: "bandeja lisa", note: "Rotá la bandeja." },
     { program: "P13", purpose: "Gratinar", temp_c: 200, minutes: 6, position: "B", preheat_min: 0, accessory: "rejilla", note: "" },
@@ -2614,4 +2614,10 @@ test("share: the recipe as a WhatsApp message keeps temperature and time, never 
   assert.match(t, /^- Paulina: https:\/\/www\.paulinacocina\.net\/$/m);
   for (const bad of ["P01", "P13", "nivel", "bandeja", "rejilla", "Rotá", "javascript"]) assert.equal(t.includes(bad), false, bad);
   assert.equal(shareText("Pan", { servings: "", ingredients: [], steps: [{ text: "Amasar.", oven: null }], sources: [] }, []).includes("ventilador"), false);
+  // a plan for any oven: no fan in its times, and the grill is told
+  const any = shareText("Lasaña", r, [{ ...steps[0], program: "Horno", position: "medio" }, { ...steps[1], program: "Grill", position: "arriba" }]);
+  assert.match(any, /^1\. Al horno\. _Horno: 180 °C, 35 min, con el horno precalentado\._$/m);
+  assert.match(any, /^- Gratinar: al grill, 200 °C, 6 min\.$/m);
+  assert.match(any, /sin ventilador/);
+  assert.equal(/arriba|medio/.test(any), false);
 });
