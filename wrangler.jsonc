@@ -5,6 +5,9 @@
   // API calls hop to D1 (ENAM) and Anthropic (US) several times per request: run the Worker near them, not in Buenos Aires.
   // Static assets are unaffected (still served from the nearest edge).
   "placement": { "mode": "smart" },
+  // What the Worker prints, kept 7 days. invocation_logs stays off: it would store every request's IP and X-Hornero-Code (the
+  // house code, which Cloudflare does not redact).
+  "observability": { "logs": { "enabled": true, "invocation_logs": false } },
   "workers_dev": true, // https://hornero.hornero-jyb.workers.dev
   "preview_urls": false, // no URL per version
   "routes": [{ "pattern": "mihornero.com", "custom_domain": true }], // the public address; the one above stays for the phones that installed it

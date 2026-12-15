@@ -1255,6 +1255,29 @@ test("unhandled error: only the error name is logged, never its message", async 
   assert.deepEqual(logged, ["unhandled TypeError"]);
 });
 
+test("a 5xx answer is logged with its route, never the query or the code", async () => {
+  const env = fakeEnv();
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a.join(" "));
+  try {
+    assert.equal((await worker.default.fetch(req("/api/history?q=secret", { code: "nope" }), env)).status, 401);
+    env.DB = { prepare: () => { throw new TypeError("x"); } };
+    assert.equal((await worker.default.fetch(req("/api/history?q=secret"), env)).status, 500);
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(logged, ["unhandled TypeError", "answered 500 GET /api/history"]);
+});
+
+test("a failed cron run throws the error's name only: the logs keep uncaught messages", async () => {
+  const env = fakeEnv();
+  env.DB = { prepare: () => { throw new SyntaxError("tarta de mi abuela is not valid JSON"); } };
+  let run;
+  worker.default.scheduled({ scheduledTime: Date.UTC(2026, 11, 15, 8) }, env, { waitUntil: (p) => (run = p) });
+  await assert.rejects(run, (err) => err.message === "scheduled failed: SyntaxError");
+});
+
 // Workers Rate Limiting stand-in: `limit` allowed calls per key.
 const limiter = (limit) => {
   const used = new Map(), keys = [];

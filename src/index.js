@@ -140,7 +140,7 @@ async function askModel(env, makeClient, { house, system, content, schema, err, 
       }
     } catch (e) {
       // Search disabled for the organization (400), not available with this request, or slow: never the user's problem.
-      console.error("search error", e?.status ?? e?.name, String(e?.message ?? "").slice(0, 200));
+      console.error("search error", e?.status ?? e?.name); // never the message: it can quote the request
     }
     // Anything that is not a usable answer is asked again without search.
     if (response) {
@@ -1314,6 +1314,11 @@ async function route(request, env, pathname, { house, email }, makeClient, ctx) 
 }
 
 export default {
-  fetch: (request, env, ctx) => handle(request, env, makeAnthropic, ctx),
-  scheduled: (controller, env, ctx) => ctx.waitUntil(scheduled(controller.scheduledTime, env)),
+  fetch: async (request, env, ctx) => {
+    const res = await handle(request, env, makeAnthropic, ctx);
+    if (res.status >= 500) console.error("answered", res.status, request.method, new URL(request.url).pathname); // no query: it can carry data
+    return res;
+  },
+  // Still shows as failed in the Cron Events log, by name only: the logs keep an uncaught message, and it can quote a recipe.
+  scheduled: (controller, env, ctx) => ctx.waitUntil(scheduled(controller.scheduledTime, env).catch((err) => { throw new Error("scheduled failed: " + err?.name); })),
 };
