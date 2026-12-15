@@ -788,7 +788,7 @@ li:last-child>.row{border-bottom:0}
 
   <section id="v-mem" hidden>
     <h1 class="title" tabindex="-1">Memoria de la cocina</h1>
-    <p class="sub">Lo que aprendí de cómo cocinan. Lo tengo en cuenta en cada plan nuevo.</p>
+    <p class="sub" id="mem-sub">Lo que aprendí de cómo cocinan. Lo tengo en cuenta en cada plan nuevo.</p>
     <form class="pad ruled note mem" id="mem-form" aria-label="Memoria de la cocina" novalidate>
       <ul id="mem-list"></ul>
       <p class="sub" id="mem-empty"></p>
@@ -3209,14 +3209,15 @@ function paintMem(editing) {
   memBase = editing ? lines.map((l) => l.text) : null;
   $('mem-list').replaceChildren(...(editing ? [...lines.map(memRow), ...(full ? [] : [memRow(null, !lines.length)])] : lines.map((l) => h('li', l.mine ? 'hand' : '', l.text))));
   $('mem-list').hidden = !editing && !lines.length;
-  $('mem-empty').textContent = mem ? 'Todavía no hay nada anotado. A medida que cocinen y dejen notas, acá aparece lo que voy aprendiendo. También podés anotar lo que ya sabés.' : memErr || 'Abriendo la memoria…';
+  if (who) $('mem-sub').textContent = 'Lo que anotás de cómo cocinás. Lo tengo en cuenta en cada plan nuevo.'; // only the household's memory learns by itself
+  $('mem-empty').textContent = mem ? who ? 'Todavía no hay nada anotado. Anotá tus gustos o cómo es tu horno.' : 'Todavía no hay nada anotado. A medida que cocinen y dejen notas, acá aparece lo que voy aprendiendo. También podés anotar lo que ya sabés.' : memErr || 'Abriendo la memoria…';
   $('mem-empty').hidden = editing || !!lines.length;
   $('mem-help').textContent = (full ? 'Entran ' + MEM_MAX + ' renglones. Para anotar otra cosa, cambiá alguno. ' : '') + 'Para borrar un renglón, dejalo vacío. Lo que corrijas o borres no vuelve.';
   $('mem-help').hidden = !editing;
   $('mem-acts-edit').hidden = !editing;
   $('mem-acts').hidden = editing || (!mem && !memErr);
   $('mem-edit').textContent = !mem ? 'Reintentar' : lines.length ? 'Editar' : 'Anotar algo';
-  $('mem-when').hidden = !mem;
+  $('mem-when').hidden = !mem || !!who;
   $('mem-when').textContent = 'Se actualiza sola una vez por día.' + (mem && mem.updated_at ? ' Última vez: ' + when(mem.updated_at) + '.' : '');
   if (editing) { memBoxes().forEach(memFit); if (!lines.length) memBoxes()[0].focus(); } // sized once visible; with lines, they tap the one to fix
 }
