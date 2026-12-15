@@ -31,14 +31,10 @@
   // The subject is how a push service reaches whoever sends: the app's own URL, no personal address.
   "vars": { "VAPID_SUBJECT": "https://hornero.hornero-jyb.workers.dev" },
   // Migrations go before the deploy: without 0013 every route that asks the model fails, the household's too.
-  // Sign-in codes by email (src/login.js). Commented out on purpose: without it /api/login answers 502 and nobody new can sign up,
-  // which is how it stays until the app opens to the public. AI use is capped per account (migration 0013) and across all
-  // accounts together (ALL_CALLS_A_DAY in src/index.js). mihornero.com is already enabled for sending
-  // (`npx wrangler email sending list` shows it). To open sign-up:
-  // 1. Workers Paid: the free plan only mails addresses verified in the account.
-  // 2. Migrations 0012 and 0013 applied, and the secret that signs the codes: openssl rand -base64 32 | npx wrangler secret put LOGIN_SECRET
-  // 3. Uncomment the line below and deploy.
-  // "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hola@mihornero.com"] }],
+  // Sign-in codes by email (src/login.js), signed with the secret LOGIN_SECRET (openssl rand -base64 32). Needs Workers Paid: the
+  // free plan only mails addresses verified in the account. AI use is capped per account (migration 0013) and across all accounts
+  // together (ALL_CALLS_A_DAY in src/index.js). To close sign-up, comment out the line below and deploy: /api/login answers 502.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["hola@mihornero.com"] }],
   // Packs of recipes with Mercado Pago (src/pay.js). To start selling, in this order:
   // 1. Migration 0014: without it every route that asks the model fails, the household's too.
   // 2. The seller's production access token and its user id: npx wrangler secret put MP_ACCESS_TOKEN, and again with MP_USER_ID.
