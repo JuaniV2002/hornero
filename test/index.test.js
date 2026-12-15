@@ -1178,7 +1178,7 @@ test("migration 0003 on a DB with existing rows: old rows list, hit the cache, g
   db.prepare("INSERT INTO history (dish, quantity, plan, favorite) VALUES ('Pollo', '1 kg', ?, 1)").run(JSON.stringify(plan()));
   for (const f of files.slice(1)) db.exec(readFileSync(new URL(f, MIGRATIONS), "utf8"));
   const stmt = (st, args = []) => ({ bind: (...a) => stmt(st, a), first: async () => st.get(...args) ?? null, all: async () => ({ results: st.all(...args) }) });
-  const env = { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)) } };
+  const env = { db, HORNERO_CODE: CODE, DB: { prepare: (sql) => stmt(db.prepare(sql)), batch: async (list) => { const out = []; for (const st of list) out.push(await st.all()); return out; } } };
   const [row] = await (await handle(req("/api/history"), env)).json();
   assert.equal(row.recipe, null);
   assert.equal(row.recipe_src, null);

@@ -503,3 +503,137 @@ test("daily push: the personal house goes first, however many others are due", a
     assert.ok(sent.length > 10); // the others take the rest of the run
   }
 });
+
+// ---- how much AI an account gets (migration 0013) ----
+
+const CALLS_A_DAY = 30;
+const usage = (env, house) => ({ ...env.db.prepare("SELECT recipes_left, calls_day, calls FROM houses WHERE id = ?").get(house) });
+const set = (env, house, left, calls = 0, day = DAY) => env.db.prepare("UPDATE houses SET recipes_left = ?, calls = ?, calls_day = ? WHERE id = ?").run(left, calls, day, house);
+const ask = (dish, more) => ["POST", "/api/suggest", { dish, quantity: "", ...more }];
+const OWN = ["POST", "/api/history", { dish: "Mía", servings: "", ingredients: ["harina"], steps: [] }];
+
+test("cap: an account gets 2 recipes, the third is refused before the model, and what it has stays free", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  for (const d of ["Pan", "Flan"]) assert.equal((await b(...ask(d), model(plan(d)).make)).status, 200);
+  assert.deepEqual(usage(env, 2), { recipes_left: 0, calls_day: DAY, calls: 2 });
+  for (const body of [ask("Tarta"), ask("Pan", { fresh: true })]) {
+    const res = await b(...body);
+    assert.equal(res.status, 402);
+    assert.match(res.body.error, /Ya usaste todas tus recetas/);
+  }
+  const again = await b(...ask("Pan"));
+  assert.deepEqual([again.status, again.body.cached], [200, true]);
+  // Writing the recipe of a plan it has, and saving its own, take none.
+  assert.equal((await b("POST", `/api/history/${again.body.id}/recipe`, undefined, model(recipe("harina")).make)).status, 200);
+  assert.equal((await b(...OWN, model(plan("Mía")).make)).status, 200);
+  assert.deepEqual(usage(env, 2), { recipes_left: 0, calls_day: DAY, calls: 7 }); // the recipe searches: it counts as 4
+});
+
+test("cap: the household is never refused", async (t) => {
+  clock(t);
+  const { env, a } = await twoHouses();
+  set(env, 1, 0, CALLS_A_DAY * 5);
+  assert.equal((await a(...ask("Pan"), model(plan("Pan")).make)).status, 200);
+  assert.equal((await a(...ask("Pan", { fresh: true }), model(plan("Pan")).make)).status, 200);
+  assert.equal((await a(...OWN, model(plan("Mía")).make)).status, 200);
+  assert.equal(usage(env, 1).recipes_left, 0);
+});
+
+test("cap: an answer that never came costs no recipe, but counts for the day", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  const broken = () => ({ beta: { messages: { create: async () => { throw new Error("down"); } } } });
+  assert.equal((await b(...ask("Pan"), broken)).status, 502);
+  assert.equal((await b(...ask("Pan"), model({ steps: [] }).make)).status, 502);
+  assert.deepEqual(usage(env, 2), { recipes_left: 2, calls_day: DAY, calls: 2 });
+});
+
+test("cap: two requests at once on the last recipe save one", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  set(env, 2, 1);
+  // Both are past the first check before either is answered.
+  let asked = 0, open;
+  const both = new Promise((res) => (open = res));
+  const make = () => ({ beta: { messages: { create: async () => {
+    if (++asked === 2) open();
+    await both;
+    return { stop_reason: "end_turn", content: [{ type: "text", text: json(plan("Pan")) }] };
+  } } } });
+  const res = await Promise.all([b(...ask("Pan"), make), b(...ask("Flan"), make)]);
+  assert.deepEqual(res.map((r) => r.status).sort(), [200, 402]);
+  assert.equal(usage(env, 2).recipes_left, 0);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM history WHERE house_id = 2").get().n, 1);
+});
+
+test("cap: the same dish asked twice at once is charged and stored once", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  let asked = 0, open;
+  const both = new Promise((res) => (open = res));
+  const make = () => ({ beta: { messages: { create: async () => {
+    if (++asked === 2) open();
+    await both;
+    return { stop_reason: "end_turn", content: [{ type: "text", text: json(plan("Pan")) }] };
+  } } } });
+  const res = await Promise.all([b(...ask("Pan"), make), b(...ask("Pan"), make)]);
+  assert.deepEqual(res.map((r) => r.status), [200, 200]);
+  assert.equal(res[0].body.id, res[1].body.id);
+  assert.deepEqual(usage(env, 2), { recipes_left: 1, calls_day: DAY, calls: 2 });
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM history WHERE house_id = 2").get().n, 1);
+});
+
+test("cap: a plan that can't be stored costs no recipe, asked new or again", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  assert.equal((await b(...ask("Pan"), model(plan("Pan")).make)).status, 200);
+  env.db.exec("CREATE TRIGGER no_insert BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'full'); END; CREATE TRIGGER no_update BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT, 'full'); END");
+  for (const args of [ask("Flan"), ask("Pan", { fresh: true })]) {
+    const status = await b(...args, model(plan("Pan")).make).then((r) => r.status, () => 500);
+    assert.equal(status, 500);
+    assert.equal(usage(env, 2).recipes_left, 1);
+  }
+});
+
+test("cap: the shared idea counts for the account that asks for it, and past the day's calls it is left for another", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  const broken = () => ({ beta: { messages: { create: async () => { throw new Error("down"); } } } });
+  set(env, 2, 2, CALLS_A_DAY);
+  assert.equal((await b("GET", "/api/today")).status, 429);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM house_daily WHERE house_id = 0").get().n, 0);
+  set(env, 2, 2, 0);
+  assert.equal((await b("GET", "/api/today", undefined, broken)).status, 502);
+  assert.equal(usage(env, 2).calls, 1);
+});
+
+test("cap: past the day's calls every route that asks the model refuses, until the next day", async (t) => {
+  clock(t);
+  const { env, b } = await twoHouses();
+  const { body: { id } } = await b(...ask("Pan"), model(plan("Pan")).make);
+  set(env, 2, 2, CALLS_A_DAY - 1);
+  assert.equal((await b(...OWN, model(plan("Mía")).make)).status, 200); // the last one
+  const routes = [ask("Flan"), OWN, ["POST", "/api/ideas", { items: "papas" }], ["POST", "/api/recipe/read", { text: "Pan: harina" }], ["POST", `/api/history/${id}/recipe`]];
+  for (const [method, path, body] of routes) {
+    const res = await b(method, path, body);
+    assert.equal(res.status, 429, path);
+    assert.match(res.body.error, /máximo de pedidos por hoy/, path);
+  }
+  assert.deepEqual(usage(env, 2), { recipes_left: 2, calls_day: DAY, calls: CALLS_A_DAY });
+  assert.equal(env.db.prepare("SELECT recipe_claimed_at AS c FROM history WHERE id = ?").get(id).c, null); // let go, so it can be asked tomorrow
+
+  // The note is saved all the same; its plan just isn't adjusted.
+  const note = (text, make) => {
+    const runs = [];
+    const req = new Request(`http://x/api/history/${id}`, { method: "POST", headers: { Cookie: `__Host-hornero=${signedIn(env, 2)}`, Origin: "http://x" }, body: json({ note: text }) });
+    return handle(req, env, make, { waitUntil: (p) => runs.push(p) }).then(async (res) => (await Promise.all(runs), [res.status, (await res.json()).adjusting]));
+  };
+  assert.deepEqual(await note("salió seco", () => assert.fail("no model call expected")), [200, false]);
+  assert.equal(env.db.prepare("SELECT note FROM history WHERE id = ?").get(id).note, "salió seco");
+
+  t.mock.timers.setTime(NOON + 864e5);
+  assert.deepEqual(await note("salió muy seco", model(plan("Pan")).make), [200, true]);
+  assert.equal((await b("POST", `/api/history/${id}/recipe`, undefined, model(recipe("harina")).make)).status, 200);
+  assert.deepEqual(usage(env, 2), { recipes_left: 2, calls_day: "2026-12-11", calls: 5 });
+});
