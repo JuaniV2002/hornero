@@ -1128,7 +1128,7 @@ const makeAnthropic = (e) => new Anthropic({ apiKey: e.ANTHROPIC_API_KEY, timeou
 // email, and when sent decides alone: its phones never touch the accounts' tables.
 async function houseOf(request, env) {
   const code = request.headers.get("X-Hornero-Code");
-  if (code !== null) return (await sameSecret(code, env.HORNERO_CODE)) ? { house: 1, email: null } : fail(401, "Código incorrecto.");
+  if (code) return (await sameSecret(code, env.HORNERO_CODE)) ? { house: 1, email: null } : fail(401, "Código incorrecto.");
   const who = await sessionOf(request, env);
   // A house's id and nothing else: 0 owns the shared idea, and any other value would open a timer of its own.
   if (!who || !Number.isInteger(who.house) || who.house < 1) return fail(401, "Entrá con tu email.");

@@ -375,7 +375,12 @@ test("the household's code: it alone decides, as before, and works with migratio
   const full = fakeEnv();
   const ana = await signIn(full, ANA);
   assert.equal((await me(full, { ...ana, ...house })).body.house, 1);
-  for (const code of ["nope", ""]) assert.equal((await me(full, { ...ana, "X-Hornero-Code": code })).status, 401);
+  assert.equal((await me(full, { ...ana, "X-Hornero-Code": "nope" })).status, 401);
+  // The page sends the header empty on a phone with an account: no code, so the cookie decides, with its rules.
+  const empty = { "X-Hornero-Code": "" };
+  assert.deepEqual((await me(full, { ...ana, ...empty })).body, { email: ANA, house: 2 });
+  assert.equal((await me(full, empty)).status, 401);
+  assert.equal((await call(full, "DELETE", "/api/history/1", undefined, { ...ana, ...empty, "Sec-Fetch-Site": "cross-site" })).status, 403);
   // The gate counts sign-in too, before anything else.
   full.GATE_LIMIT = { limit: async () => ({ success: false }) };
   full.sql.length = 0;
