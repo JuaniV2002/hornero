@@ -377,3 +377,54 @@ test("limits: each house has its own", async (t) => {
   for (const h of [a, b]) for (const p of ["/api/suggest", "/api/push/test"]) assert.equal((await h("POST", p, {})).status, 429);
   assert.deepEqual(keys, ["model:1", "push:1", "model:2", "push:2"]);
 });
+
+test("houses: only an integer from 1 on is a house", async () => {
+  const { env } = await twoHouses();
+  for (const id of [0, -1, 1.5, "1", undefined, null, NaN]) assert.equal((await as(env, id)("GET", "/api/cook")).status, 401, String(id));
+  assert.deepEqual(Object.keys(env.cooks), []);
+});
+
+test("daily push: a run stays under 50 requests and 50 queries at its worst, and marks only the houses it sends to", async (t) => {
+  t.mock.method(globalThis, "setTimeout", (f) => void queueMicrotask(f)); // the retry's wait
+  // The worst phone: busy once, then gone, so it takes two requests and a query to forget it.
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => (asked.push(url), new Response(null, { status: asked.filter((u) => u === url).length > 1 ? 410 : 503 })));
+  const env = await fakeEnv();
+  const keys = (await phone("x")).keys;
+  const add = (house, n, daily = 1) => {
+    env.db.prepare("INSERT OR IGNORE INTO houses (id, personal) VALUES (?, 0)").run(house);
+    for (let i = 0; i < n; i++) env.db.prepare("INSERT OR IGNORE INTO push_subs (house_id, endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, ?, ?, 0)").run(house, `https://web.push.apple.com/${house}-${i}-${daily}`, keys.p256dh, keys.auth, daily);
+  };
+  let queries = 0;
+  const { prepare } = env.DB;
+  env.DB.prepare = (sql) => (queries++, prepare(sql));
+  const run = async (day, hour) => {
+    asked.length = queries = 0;
+    await dailyPush(Date.parse(`${day}T00:00:00Z`) + (hour + 3) * 3_600_000, env);
+    assert.ok(asked.length <= 50 && queries <= 50, `${asked.length} requests, ${queries} queries`);
+    const marked = env.db.prepare("SELECT house_id FROM house_daily WHERE day = ? AND pushed_at IS NOT NULL").all(day).map((r) => r.house_id);
+    return { marked, sent: new Set(asked.map((u) => Number(u.match(/(\d+)-\d+-\d$/)[1]))) };
+  };
+  const days = Array.from({ length: 25 }, (_, i) => new Date(Date.parse("2026-12-03") + i * 864e5).toISOString().slice(0, 10));
+  for (const day of days) env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (0, ?, ?, 0)").run(day, json(dayData("Fainá")));
+
+  for (let h = 2; h <= 6; h++) add(h, 10); // five full houses: two fit in a run
+  add(7, 3, 0); // the daily push is off on its phones: it costs nothing and is not marked
+  const reached = new Set();
+  for (const hour of [9, 10, 11]) {
+    const { marked, sent } = await run(days[0], hour);
+    for (const h of sent) reached.add(h);
+    assert.deepEqual(new Set(marked), reached); // a house left out is not marked
+  }
+  assert.deepEqual([...reached].sort(), [2, 3, 4, 5, 6]);
+
+  const last = [];
+  for (const day of days.slice(1)) {
+    for (let h = 10; h < 30; h++) add(h, 1);
+    const { marked, sent } = await run(day, 9);
+    assert.deepEqual(new Set(marked), sent);
+    assert.equal(sent.size, 12);
+    last.push(Array.from({ length: 20 }, (_, i) => i + 10).filter((h) => !sent.has(h)));
+  }
+  assert.deepEqual(last[0].filter((h) => last.every((l) => l.includes(h))), []); // nobody waits every day (by chance: 1 in 10^8)
+});

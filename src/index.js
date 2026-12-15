@@ -930,9 +930,12 @@ const readHour = async (env, house) => {
   return row ? Number(row.value) : DAILY_HOUR;
 };
 
-// shortcut: 20 houses a run (2 queries and usually 1 or 2 requests each, under the free plan's 50 of each), the rest wait for the
-// next hour. Past about 100 houses, send from a queue.
-const PUSH_HOUSES = 20;
+// The free plan stops a run at 50 requests out and at 50 queries, one of them the query below. A house is counted at its worst:
+// 2 queries, and per phone 2 requests (one retry) and a query to forget it.
+// shortcut: 12 houses of one phone a run, about 150 a day, the rest wait for the next hour. Past that, raise it on the paid plan
+// (10,000 requests, 1,000 queries) or send from a queue.
+const PUSH_BUDGET = 48;
+const pushCost = (phones) => 2 + 2 * phones;
 
 export async function dailyPush(scheduledTime, env) {
   if (!vapidJwk(env)) return;
@@ -941,13 +944,17 @@ export async function dailyPush(scheduledTime, env) {
   // trigger still gets its push that day.
   if (hour > 21) return;
   const day = dayOf(scheduledTime);
-  // The houses due: their hour came, their idea is made (none yet: a later hour may have one) and not sent, and a phone to send it to.
+  // The houses due: their hour came, their idea is made (none yet: a later hour may have one) and not sent, and a phone to send it
+  // to. In no fixed order, so the ones left for a later hour are not always the same.
   const { results } = await env.DB.prepare(
-    "SELECT h.id, i.data FROM houses h JOIN house_daily i ON i.house_id = CASE WHEN h.personal = 1 THEN h.id ELSE ? END AND i.day = ? AND i.data IS NOT NULL " +
+    "SELECT h.id, i.data, COUNT(*) AS phones FROM houses h JOIN push_subs p ON p.house_id = h.id AND p.daily = 1 JOIN house_daily i ON i.house_id = CASE WHEN h.personal = 1 THEN h.id ELSE ? END AND i.day = ? AND i.data IS NOT NULL " +
       "LEFT JOIN house_daily own ON own.house_id = h.id AND own.day = i.day LEFT JOIN house_settings s ON s.house_id = h.id AND s.name = 'daily_hour' " +
-      "WHERE own.pushed_at IS NULL AND COALESCE(CAST(s.value AS INTEGER), ?) <= ? AND EXISTS (SELECT 1 FROM push_subs WHERE house_id = h.id) ORDER BY h.id LIMIT ?"
-  ).bind(SHARED, day, DAILY_HOUR, hour, PUSH_HOUSES).all();
-  await eachOf(results, (r) => pushIdea(env, r.id, day, r.data));
+      "WHERE own.pushed_at IS NULL AND COALESCE(CAST(s.value AS INTEGER), ?) <= ? GROUP BY h.id ORDER BY random() LIMIT ?"
+  ).bind(SHARED, day, DAILY_HOUR, hour, PUSH_BUDGET / pushCost(1)).all();
+  // One that does not fit is not marked: it stays due.
+  let left = PUSH_BUDGET;
+  const fit = results.filter(({ phones }) => pushCost(phones) <= left && (left -= pushCost(phones), true));
+  await eachOf(fit, (r) => pushIdea(env, r.id, day, r.data));
 }
 
 async function pushIdea(env, house, day, data) {
@@ -1123,7 +1130,8 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx, reso
     // Counted before the compare, so a right guess waits too; per address, sized above a house's normal use.
     if (!(await allowed(env.GATE_LIMIT, request.headers.get("CF-Connecting-IP") ?? "unknown"))) return fail(429, TOO_MANY);
     const house = await resolve(request, env);
-    if (house === null) return fail(401, "Código incorrecto.");
+    // A house's id and nothing else: 0 owns the shared idea, and any other value would open a timer of its own.
+    if (!Number.isInteger(house) || house < 1) return fail(401, "Código incorrecto.");
 
     // `return await` so a rejected handler lands in the catch below.
     const { method } = request;
