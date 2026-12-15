@@ -26,8 +26,8 @@ async function ask(env, path, body) {
   }
 }
 
-// Where to pay a pack for this house, or null. The buyer's email stays here.
-export async function buyPack(env, house) {
+// Where to pay a pack for this house, or null. `email` is the account's: Mercado Pago uses it to judge the payment.
+export async function buyPack(env, house, email) {
   const price = PACK.price.toFixed(2), back = `${SITE}/?pago=1`; // public/index.html tells the buyer how it went
   const { data } = await ask(env, "/v1/orders", {
     type: "online",
@@ -36,6 +36,7 @@ export async function buyPack(env, house) {
     total_amount: price,
     external_reference: `house-${house}`,
     expiration_time: "P1D",
+    payer: { email },
     items: [{ title: `${PACK.recipes} recetas de Hornero`, description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: price, external_code: "pack-50" }],
     config: { statement_descriptor: "HORNERO", online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
   });

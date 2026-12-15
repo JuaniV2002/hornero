@@ -699,16 +699,16 @@ async function shop(t, ...orders) {
 const CHECKOUT = "https://www.mercadopago.com.ar/checkout/v1/redirect?order_id=ORD900&pref_id=777-1";
 const OK = [200, {}], RETRY = [502, {}];
 
-test("pack: buying makes an order for the house, with no email in it and its own key each time", async (t) => {
+test("pack: buying makes an order for the house, with the email of who asks and its own key each time", async (t) => {
   const { env, b, mp } = await shop(t);
-  assert.deepEqual(await b("POST", "/api/pack", { house: 1, price: 1 }), { status: 200, body: { url: CHECKOUT } });
+  assert.deepEqual(await b("POST", "/api/pack", { house: 1, price: 1, email: "otro@x.com" }), { status: 200, body: { url: CHECKOUT } });
   const [{ url, init }] = mp.asked;
   assert.deepEqual([init.method, url], ["POST", "https://api.mercadopago.com/v1/orders"]);
   assert.deepEqual([init.headers.Authorization, init.headers["Content-Type"]], ["Bearer secret-token", "application/json"]);
   assert.ok(init.signal instanceof AbortSignal);
   const back = "https://mihornero.com/?pago=1";
   assert.deepEqual(JSON.parse(init.body), {
-    type: "online", processing_mode: "manual", capture_mode: "automatic_async", total_amount: "5000.00", external_reference: "house-2", expiration_time: "P1D",
+    type: "online", processing_mode: "manual", capture_mode: "automatic_async", total_amount: "5000.00", external_reference: "house-2", expiration_time: "P1D", payer: { email: "casa2@x.com" },
     items: [{ title: "50 recetas de Hornero", description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: "5000.00", external_code: "pack-50" }],
     config: { statement_descriptor: "HORNERO", online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
   });
