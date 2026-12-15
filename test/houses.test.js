@@ -637,3 +637,23 @@ test("cap: past the day's calls every route that asks the model refuses, until t
   assert.equal((await b("POST", `/api/history/${id}/recipe`, undefined, model(recipe("harina")).make)).status, 200);
   assert.deepEqual(usage(env, 2), { recipes_left: 2, calls_day: "2026-12-11", calls: 5 });
 });
+
+test("cap: all the accounts together have a daily limit too; the household neither counts in it nor is refused", async (t) => {
+  clock(t);
+  const { env, a, b } = await twoHouses();
+  const add = env.db.prepare("INSERT INTO houses (id, personal, calls_day, calls) VALUES (?, 0, ?, 25)");
+  for (let id = 10; id < 18; id++) add.run(id, id === 17 ? "2026-01-01" : DAY); // 7 x 25 today; the old day's 25 don't count
+  set(env, 1, 2, 5000);
+  set(env, 2, 2, 24); // 199 in all
+  assert.equal((await b(...ask("Pan"), model(plan("Pan")).make)).status, 200); // the 200th
+  const busy = /^Hoy Hornero recibió demasiados pedidos/;
+  for (const args of [ask("Flan"), ["GET", "/api/today"]]) {
+    const no = await b(...args);
+    assert.equal(no.status, 429);
+    assert.match(no.body.error, busy);
+  }
+  assert.deepEqual(usage(env, 2), { recipes_left: 1, calls_day: DAY, calls: 25 });
+  set(env, 2, 2, CALLS_A_DAY); // past both: told about its own
+  assert.match((await b(...ask("Flan"))).body.error, /^Llegaste al máximo/);
+  assert.equal((await a(...ask("Flan"), model(plan("Flan")).make)).status, 200);
+});

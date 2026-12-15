@@ -828,7 +828,7 @@ li:last-child>.row{border-bottom:0}
    DELETE /api/history/:id             -> any 2xx; the body is ignored.
    GET  /api/memory                    -> {lines: [{text, mine}], updated_at}: Memoria de la cocina; mine = they wrote or corrected it.
    POST /api/memory {lines[], base[]}  -> the same shape, merged against base (what the editor opened with); or {error}.
-   An account has a number of recipes and a daily limit of AI requests: past them, 402 (suggest) and 429 with {error}. Not a phone with a house code.
+   An account has a number of recipes and a daily limit of AI requests: past them, 402 (suggest) and 429 with {error}; 429 too when all the accounts together used up the day's. Not a phone with a house code.
    Everything that comes from the API reaches the DOM through textContent only.
    ?demo answers all of the above from memory, with no network. */
 

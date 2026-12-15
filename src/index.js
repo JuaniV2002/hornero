@@ -68,7 +68,8 @@ const RECIPE_SEARCH = 70_000; // a recipe's search turn; plus the 50 s fallback 
 // `house` is whoever asked for it: the call counts against its day. Left out when the caller counted it (note, shared idea), or nobody asked (cron).
 async function askModel(env, makeClient, { house, system, content, schema, err, max_tokens = 4000, timeout, search, valid = () => true }) {
   // With search: the first turn, its continuations and the fallback.
-  if (house && !(await takeCall(env, house, search ? SEARCH_RESUMES + 2 : 1))) return fail(429, TOO_MANY_TODAY);
+  const no = house && (await refuseCall(env, house, search ? SEARCH_RESUMES + 2 : 1));
+  if (no) return fail(429, no);
   const client = makeClient(env), start = Date.now(), user = { role: "user", content };
   const ask = (messages, more, ms) =>
     client.beta.messages.create(
@@ -206,14 +207,24 @@ const memAsk = (lines) =>
    Every call counts for the day, failed or not: that is what bounds the spend. */
 const CALLS_A_DAY = 30; // a dish takes 5 (plan 1, recipe with search 4), ideas, notes and photos 1 each: above a day of cooking
 const TOO_MANY_TODAY = "Llegaste al máximo de pedidos por hoy. Mañana podés seguir.";
+// All the accounts together: the most a day can cost, however many sign up. The household neither counts here nor is refused.
+// shortcut: whoever paid is refused with the rest, and each call adds up every account; revisit when the packs are sold.
+const ALL_CALLS_A_DAY = 200; // 40 dishes
+const ALL_BUSY = "Hoy Hornero recibió demasiados pedidos. Mañana podés seguir.";
 const NO_RECIPES = "Ya usaste todas tus recetas. Las que ya tenés siguen en tu Cuaderno.";
-// `n`: the requests this call can turn into. The last one of the day can go past the limit by n - 1.
-const takeCall = (env, house, n = 1) =>
-  env.DB.prepare(
-    "UPDATE houses SET calls = CASE WHEN calls_day = ?1 THEN calls + ?4 ELSE ?4 END, calls_day = ?1 WHERE id = ?2 AND (personal = 1 OR calls_day IS NOT ?1 OR calls < ?3) RETURNING id"
+// Counts a call, or answers why not. `n`: the requests it can turn into. The last one of the day can go past a limit by n - 1.
+async function refuseCall(env, house, n = 1) {
+  const day = dayOf(Date.now());
+  const took = await env.DB.prepare(
+    "UPDATE houses SET calls = CASE WHEN calls_day = ?1 THEN calls + ?4 ELSE ?4 END, calls_day = ?1 WHERE id = ?2 AND (personal = 1 OR ((calls_day IS NOT ?1 OR calls < ?3) AND (SELECT COALESCE(SUM(calls), 0) FROM houses WHERE personal = 0 AND calls_day = ?1) < ?5)) RETURNING id"
   )
-    .bind(dayOf(Date.now()), house, CALLS_A_DAY, n)
+    .bind(day, house, CALLS_A_DAY, n, ALL_CALLS_A_DAY)
     .first();
+  if (took) return null;
+  const own = await env.DB.prepare("SELECT id FROM houses WHERE id = ? AND calls_day = ? AND calls >= ?").bind(house, day, CALLS_A_DAY).first();
+  if (!own) console.error("all accounts: daily calls used up");
+  return own ? TOO_MANY_TODAY : ALL_BUSY;
+}
 const hasRecipes = (env, house) => env.DB.prepare("SELECT id FROM houses WHERE id = ? AND (personal = 1 OR recipes_left > 0)").bind(house).first();
 
 async function suggest(request, env, house, makeClient) {
@@ -512,7 +523,7 @@ async function updateHistory(request, env, house, id, makeClient, ctx) {
   // The limits are asked last, so only a save that would call the model spends from them.
   const adjusting =
     !!ctx && note !== undefined && !!row.note.trim() && row.note !== row.note_applied &&
-    JSON.parse(row.plan_base ?? row.plan).steps.length > 0 && (await allowed(env.MODEL_LIMIT, `model:${house}`)) && !!(await takeCall(env, house));
+    JSON.parse(row.plan_base ?? row.plan).steps.length > 0 && (await allowed(env.MODEL_LIMIT, `model:${house}`)) && !(await refuseCall(env, house));
   if (adjusting) ctx.waitUntil(adjustPlan(env, house, makeClient, row).catch((err) => console.error("adjust error", err?.name)));
   return json({ ...toRow(row), adjusting });
 }
@@ -685,7 +696,7 @@ async function makeDay(env, owner, makeClient, day, { wait = false, payer, timeo
   }
   // Every write after the claim is scoped to it: a run taken over as dead can no longer touch the day.
   const mine = (sql, ...args) => env.DB.prepare(sql).bind(...args, owner, day, now).first();
-  const no = payer && (!(await allowed(env.MODEL_LIMIT, `model:${payer}`)) ? TOO_MANY : !(await takeCall(env, payer)) && TOO_MANY_TODAY);
+  const no = payer && (!(await allowed(env.MODEL_LIMIT, `model:${payer}`)) ? TOO_MANY : await refuseCall(env, payer));
   if (no) {
     await mine("DELETE FROM house_daily WHERE house_id = ? AND day = ? AND claimed_at = ? AND data IS NULL RETURNING day");
     return fail(429, no);
