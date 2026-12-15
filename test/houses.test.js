@@ -1,0 +1,379 @@
+// Houses (migration 0011): the migration itself, and that no route, push or timer of one house reaches another.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { handle, cron, dailyPush, remember } from "../src/index.js";
+import { withCooking } from "../src/cook.js";
+import { b64u, pushAll } from "../src/push.js";
+
+const CODE = "test-code";
+const DAY = "2026-12-10";
+const NOON = Date.parse("2026-12-10T15:00:00Z"); // 12:00 in Argentina
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+const migrate = (db, list) => list.forEach((f) => db.exec(readFileSync(new URL(f, MIGRATIONS), "utf8")));
+const json = (v) => JSON.stringify(v);
+
+// ---- migration ----
+
+test("migration 0011: every row is there for house 1, and the code before it keeps working", () => {
+  const db = new DatabaseSync(":memory:");
+  migrate(db, files.filter((f) => f < "0011"));
+  db.exec(`INSERT INTO history (id, dish, plan, dish_key, quantity_key, favorite, note, recipe, recipe_src, recipe_claimed_at, plan_base, note_applied, created_at)
+    VALUES (7, 'Tarta', '{}', 'tarta', '4', 1, 'rica', '{"a":1}', 'mine', 5, '{"b":2}', 'rica', '2026-12-01 10:00:00'), (9, 'Pan', '{}', 'pan', '', 0, '', NULL, NULL, NULL, NULL, NULL, '2026-12-02 10:00:00')`);
+  db.exec("INSERT INTO daily (day, data, row_id, claimed_at, failed_at, pushed_at) VALUES ('2026-12-01', '{}', 7, 1, NULL, 3), ('2026-12-02', NULL, NULL, 4, 5, NULL)");
+  db.exec("INSERT INTO settings (name, value) VALUES ('daily_hour', '7')");
+  db.exec(`UPDATE memory SET lines = '[{"text":"x","mine":true}]', dropped = '["y"]', source = 's', updated_at = 'u', rev = 4`);
+  db.exec("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES ('https://p/a', 'k', 's', 0, 8)");
+  const tables = ["history", "daily", "settings", "memory", "push_subs"];
+  const all = (t) => db.prepare(`SELECT * FROM ${t} ORDER BY 1`).all().map((r) => ({ ...r }));
+  const before = Object.fromEntries(tables.map((t) => [t, all(t)]));
+
+  migrate(db, files.filter((f) => f >= "0011"));
+  assert.deepEqual(db.prepare("SELECT id, personal FROM houses").all().map((r) => ({ ...r })), [{ id: 1, personal: 1 }]);
+  const of1 = (rows) => rows.map((r) => ({ ...r, house_id: 1 }));
+  for (const t of ["history", "push_subs"]) assert.deepEqual(all(t), of1(before[t]), t);
+  for (const t of ["daily", "settings"]) assert.deepEqual(all("house_" + t), of1(before[t]), t);
+  assert.deepEqual(all("house_memory"), before.memory.map(({ id, ...r }) => ({ ...r, house_id: 1 })));
+  for (const t of ["daily", "settings", "memory"]) assert.deepEqual(all(t), before[t], t + " is left as it was");
+
+  // The writes of the code before 0011 that name a constraint or leave the new column out.
+  db.exec("INSERT INTO history (dish, quantity, plan, dish_key, quantity_key) VALUES ('Flan', '', '{}', 'flan', '')");
+  assert.deepEqual({ ...db.prepare("SELECT id, house_id FROM history WHERE dish = 'Flan'").get() }, { id: 10, house_id: 1 });
+  db.exec("INSERT INTO push_subs (endpoint, p256dh, auth, daily, created_at) VALUES ('https://p/a', 'k2', 's', 1, 9) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh");
+  db.exec("INSERT INTO daily (day, claimed_at) VALUES ('2026-12-02', 9) ON CONFLICT (day) DO UPDATE SET claimed_at = excluded.claimed_at WHERE data IS NULL");
+  db.exec("INSERT INTO settings (name, value) VALUES ('daily_hour', '8') ON CONFLICT (name) DO UPDATE SET value = excluded.value");
+  db.exec("UPDATE memory SET lines = '[]', rev = rev + 1 WHERE id = 1 AND rev = 4");
+  assert.equal(all("memory")[0].rev, 5);
+
+  // A write that forgets the house fails instead of landing in one.
+  assert.throws(() => db.exec("INSERT INTO house_daily (day, claimed_at) VALUES ('2026-12-03', 1)"), /NOT NULL/);
+  assert.throws(() => db.exec("INSERT INTO house_settings (name, value) VALUES ('x', '1')"), /NOT NULL/);
+});
+
+test("every query on a table with houses names the house", () => {
+  for (const f of readdirSync(new URL("../src/", import.meta.url))) {
+    const src = readFileSync(new URL("../src/" + f, import.meta.url), "utf8");
+    // From each string that starts a statement to the end of its call, so a query split over lines counts whole.
+    for (const [sql] of src.matchAll(/["`](SELECT|INSERT|UPDATE|DELETE)\b[^]*?["`]\s*[,)]/g)) {
+      assert.doesNotMatch(sql, /\b(FROM|INTO|UPDATE|JOIN) (daily|memory|settings)\b/, f);
+      const uses = sql.match(/\b(FROM|INTO|UPDATE|JOIN) (history|push_subs|house_\w+)\b/g)?.length ?? 0;
+      assert.ok((sql.match(/house_id/g)?.length ?? 0) >= uses, `${f}: ${sql}`);
+    }
+  }
+});
+
+// ---- two houses ----
+
+// D1 and the timer objects by name, as the runtime gives them: the real Cook, sending through the real pushAll.
+async function fakeEnv() {
+  const db = new DatabaseSync(":memory:");
+  migrate(db, files);
+  const stmt = (st, args = []) => ({
+    bind: (...a) => stmt(st, a),
+    first: async () => st.get(...args) ?? null,
+    all: async () => ({ results: st.all(...args) }),
+    rows: () => st.all(...args),
+    run: async () => ({ success: true, meta: { changes: st.run(...args).changes } }),
+  });
+  const batch = async (list) => list.map((s) => ({ results: s.rows() }));
+  const { privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+  const env = { db, HORNERO_CODE: CODE, VAPID_PRIVATE_KEY: json(await crypto.subtle.exportKey("jwk", privateKey)), DB: { prepare: (sql) => stmt(db.prepare(sql)), batch } };
+  const Cook = withCooking(class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } });
+  env.cooks = {};
+  env.COOK = { getByName: (name) => (env.cooks[name] ??= cookObject(Cook, env)) };
+  return env;
+}
+function cookObject(Cook, env) {
+  const data = new Map();
+  const storage = {
+    data,
+    alarm: null,
+    get: async (k) => structuredClone(data.get(k)),
+    put: async (k, v) => void data.set(k, structuredClone(v)),
+    delete: async (k) => data.delete(k),
+    setAlarm: async (t) => { storage.alarm = t; },
+    deleteAlarm: async () => { storage.alarm = null; },
+  };
+  return new Cook({ storage }, env);
+}
+
+// Acts as a house. There is no login yet: the resolver is passed in, which only a test does.
+const as = (env, house) => async (method, path, body, make = () => assert.fail("no model call expected")) => {
+  const res = await handle(new Request(`http://x${path}`, { method, body: body === undefined ? undefined : json(body) }), env, make, undefined, async () => house);
+  return { status: res.status, body: await res.json() };
+};
+const phone = async (endpoint) => {
+  const { publicKey } = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  return { endpoint, keys: { p256dh: b64u(await crypto.subtle.exportKey("raw", publicKey)), auth: b64u(crypto.getRandomValues(new Uint8Array(16))) } };
+};
+const pushServices = (t) => {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url) => (sent.push(url), new Response(null, { status: 201 })));
+  return sent;
+};
+const clock = (t, now = NOON) => t.mock.timers.enable({ apis: ["Date"], now });
+
+const plan = (dish) => ({
+  dish,
+  assumption: "",
+  steps: [{ program: "P01", purpose: "Cocción", temp_c: 200, minutes: 40, position: "B", preheat_min: 10, accessory: "bandeja lisa", note: "" }],
+  tip: "Dejalo reposar.",
+});
+const recipe = (item) => ({ servings: "4", ingredients: [{ qty: "", unit: "", item }], steps: [{ text: "Al horno.", oven: 0 }] });
+const dayData = (dish, id = null) => ({
+  idea: { id, dish, plan: plan(dish), recipe: recipe("harina") },
+  slots: Object.fromEntries(["manana", "mediodia", "tarde", "noche"].map((s) => [s, [1, 2, 3].map((n) => ({ dish: `${dish} ${s} ${n}`, id }))])),
+});
+// Answers every call with one reply and keeps what it was asked.
+const model = (reply) => {
+  const asked = [];
+  return { asked, make: () => ({ beta: { messages: { create: async (p) => (asked.push(json(p.messages)), { stop_reason: "end_turn", content: [{ type: "text", text: json(reply) }] }) } } }) };
+};
+
+const A_PHONES = ["https://web.push.apple.com/a1", "https://web.push.apple.com/a2"];
+const B_PHONE = "https://web.push.apple.com/b1";
+
+// House A is the household (1) with something in every table, "SECRETO" in each text; house B (2) is new.
+async function twoHouses() {
+  const env = await fakeEnv();
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0)");
+  const row = env.db.prepare("INSERT INTO history (house_id, dish, quantity, plan, dish_key, quantity_key, favorite, note, recipe, recipe_src) VALUES (1, ?, '', ?, ?, '', 1, 'nota SECRETO', ?, ?)");
+  row.run("Tarta SECRETO", json(plan("Tarta SECRETO")), "tarta secreto", json(recipe("SECRETO")), "mine");
+  row.run("Pan SECRETO", json(plan("Pan SECRETO")), "pan secreto", null, null);
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, row_id, claimed_at) VALUES (1, ?, ?, NULL, 0), (1, '2026-12-09', ?, 1, 0)").run(DAY, json(dayData("Idea SECRETO")), json(dayData("Ayer SECRETO")));
+  env.db.prepare("UPDATE house_memory SET lines = ?, rev = 1").run(json([{ text: "Gusto SECRETO", mine: true }]));
+  env.db.exec("INSERT INTO house_settings (house_id, name, value) VALUES (1, 'daily_hour', '7')");
+  const a = as(env, 1), b = as(env, 2);
+  for (const e of A_PHONES) assert.equal((await a("POST", "/api/push/sub", await phone(e))).status, 200);
+  assert.equal((await b("POST", "/api/push/sub", await phone(B_PHONE))).status, 200);
+  // Everything stored for a house, its timer included.
+  const dump = (house) => json([
+    ...["history", "house_daily", "house_memory", "house_settings", "push_subs"].map((t) => env.db.prepare(`SELECT * FROM ${t} WHERE house_id = ? ORDER BY 1, 2`).all(house)),
+    [...(env.cooks[house === 1 ? "house" : `house:${house}`]?.ctx.storage.data ?? [])],
+  ]);
+  return { env, a, b, dump };
+}
+
+test("houses: the production resolver gives house 1 for the code and nothing else", async () => {
+  const { env } = await twoHouses();
+  const get = (headers) => handle(new Request("http://x/api/history", { headers }), env);
+  assert.equal((await (await get({ "X-Hornero-Code": CODE })).json()).length, 2);
+  for (const h of [{}, { "X-Hornero-House": "2" }, { "X-Hornero-Code": "2" }]) assert.equal((await get(h)).status, 401);
+});
+
+test("houses: no route of B sees, changes or deletes what A has", async (t) => {
+  clock(t);
+  const sent = pushServices(t);
+  const { env, a, b, dump } = await twoHouses();
+  assert.equal((await a("POST", "/api/cook", { id: 1 })).status, 200);
+  const before = dump(1), seen = [];
+  const call = async (status, ...args) => {
+    const r = await b(...args);
+    assert.equal(r.status, status, `${args[0]} ${args[1]}: ${json(r.body)}`);
+    seen.push(json(r.body));
+    return r.body;
+  };
+
+  // history, with A's ids
+  assert.deepEqual(await call(200, "GET", "/api/history"), []);
+  for (const id of [1, 2]) {
+    for (const body of [{ favorite: false }, { note: "de B" }, { dish: "De B", servings: "", ingredients: ["x"], steps: ["y"] }]) await call(404, "POST", `/api/history/${id}`, body);
+    await call(404, "POST", `/api/history/${id}/recipe`);
+    await call(404, "DELETE", `/api/history/${id}`);
+    await call(404, "POST", "/api/cook", { id });
+  }
+  // the same dish A asked for is asked again for B, with nothing of A in the question
+  const ai = model(plan("Tarta"));
+  for (const body of [{ dish: "Tarta SECRETO" }, { dish: "Tarta SECRETO", fresh: true, id: 1 }]) {
+    const n = ai.asked.length;
+    const r = await b("POST", "/api/suggest", body, ai.make);
+    assert.equal(r.status, 200);
+    assert.notEqual(r.body.id, 1);
+    assert.equal(ai.asked.length, n + 1);
+  }
+  const ideas = model({ ideas: [{ dish: "Budín", why: "Va.", missing: "" }], note: "" });
+  await call(200, "POST", "/api/ideas", { items: "harina" }, ideas.make);
+  await call(200, "POST", "/api/history", { dish: "Pan de B", servings: "", ingredients: ["harina"], steps: [] }, ai.make);
+  for (const q of [...ai.asked, ...ideas.asked]) assert.doesNotMatch(q, /nota SECRETO|Gusto SECRETO|Pan SECRETO/);
+
+  // today: A's idea is not B's, and the shared one is asked with nothing of A
+  await call(404, "POST", "/api/today/save", { day: DAY });
+  await call(404, "POST", "/api/cook", { day: DAY });
+  const shared = model(dayData("Fainá", 1)); // a model that names a recipe id nobody gave it
+  const got = await call(200, "GET", "/api/today", undefined, shared.make);
+  assert.equal(got.idea.dish, "Fainá");
+  assert.equal(got.idea.row_id, null);
+  const stored = env.db.prepare("SELECT data, row_id FROM house_daily WHERE house_id = 0").get();
+  for (const v of [json(got), stored.data]) assert.doesNotMatch(v, /"(id|row_id)":\d/);
+  assert.equal(stored.row_id, null);
+  assert.doesNotMatch(shared.asked[0], /SECRETO/);
+  const saved = await call(200, "POST", "/api/today/save", { day: DAY });
+  assert.equal(saved.dish, "Fainá");
+  assert.equal((await call(200, "GET", "/api/today")).idea.row_id, saved.id);
+  assert.equal((await call(200, "POST", "/api/today/save", { day: DAY })).id, saved.id);
+
+  // memory
+  assert.deepEqual((await call(200, "GET", "/api/memory")).lines, []);
+  await call(200, "PUT", "/api/memory", { lines: ["De B"], base: ["Gusto SECRETO"] });
+  await call(200, "PUT", "/api/memory", { lines: ["De B", "Otra"], base: ["De B"] }); // B's row is now at the rev A's is at
+  assert.deepEqual((await call(200, "GET", "/api/memory")).lines.map((l) => l.text), ["De B", "Otra"]);
+
+  // timer
+  assert.equal((await call(200, "GET", "/api/cook")).cook, null);
+  await call(200, "POST", "/api/cook/act", { action: "cancel", step: 0 });
+
+  // avisos, with A's endpoints
+  assert.equal((await call(200, "GET", "/api/push")).hour, 9);
+  await call(404, "POST", "/api/push/settings", { endpoint: A_PHONES[0], daily: false });
+  await call(200, "POST", "/api/push/settings", { endpoint: B_PHONE, hour: 8 });
+  await call(404, "POST", "/api/push/test", { endpoint: A_PHONES[0] });
+  await call(200, "DELETE", "/api/push/sub", { endpoint: A_PHONES[0] }); // the same answer as for a phone nobody has
+  assert.deepEqual(sent, []);
+
+  assert.doesNotMatch(seen.join(), /SECRETO/);
+  assert.equal(dump(1), before);
+
+  // And the reverse: A's reads have nothing of B.
+  const b0 = dump(2);
+  assert.deepEqual((await a("GET", "/api/history")).body.map((r) => r.id).sort(), [1, 2]);
+  assert.equal((await a("GET", "/api/today")).body.idea.dish, "Idea SECRETO");
+  assert.equal((await a("GET", "/api/push")).body.hour, 7);
+  assert.equal((await a("DELETE", `/api/history/${saved.id}`)).status, 404);
+  assert.equal(dump(2), b0);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM history WHERE house_id NOT IN (1, 2)").get().n, 0);
+});
+
+test("houses: two cook at once, and each alarm reaches only its own phones", async (t) => {
+  clock(t);
+  const sent = pushServices(t);
+  const { env, a, b } = await twoHouses();
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (0, ?, ?, 0)").run(DAY, json(dayData("Fainá")));
+  assert.equal((await a("POST", "/api/cook", { id: 1 })).body.cook.dish, "Tarta SECRETO");
+  assert.equal((await b("POST", "/api/cook", { day: DAY })).body.cook.dish, "Fainá");
+  assert.deepEqual(Object.keys(env.cooks).sort(), ["house", "house:2"]);
+  t.mock.timers.setTime(NOON + 10 * 60_000);
+  await env.cooks["house:2"].alarm();
+  assert.deepEqual(sent.splice(0), [B_PHONE]);
+  await env.cooks.house.alarm();
+  assert.deepEqual(sent.splice(0).sort(), A_PHONES);
+  // A cooking stored before houses existed has no house: it is the household's.
+  env.cooks.house.ctx.storage.data.delete("house");
+  await env.cooks.house.send([{ title: "x", body: "y", url: "/" }]);
+  assert.deepEqual(sent.splice(0).sort(), A_PHONES);
+  assert.equal((await b("POST", "/api/cook/act", { action: "cancel", step: 0 })).status, 200);
+  assert.equal((await a("GET", "/api/cook")).body.cook.dish, "Tarta SECRETO");
+});
+
+test("houses: a house with a lot of history does not push another's out of its list", async () => {
+  const { env, a } = await twoHouses();
+  env.db.exec("UPDATE history SET favorite = 0, created_at = '2026-01-01 00:00:00'");
+  for (let i = 0; i < 100; i++) env.db.exec("INSERT INTO history (house_id, dish, plan) VALUES (2, 'x', '{}')");
+  assert.equal((await a("GET", "/api/history")).body.length, 2);
+});
+
+test("houses: pushAll without a house reaches nobody; a phone that subscribes from another house moves alone", async (t) => {
+  clock(t);
+  const sent = pushServices(t);
+  const { env, a, b } = await twoHouses();
+  await pushAll(env, null, { title: "x", body: "y", url: "/" });
+  assert.deepEqual(sent, []);
+  await a("POST", "/api/push/settings", { endpoint: A_PHONES[0], daily: false });
+  assert.equal((await b("POST", "/api/push/sub", await phone(A_PHONES[0]))).body.daily, true); // its switch starts on
+  const of = (h) => env.db.prepare("SELECT endpoint FROM push_subs WHERE house_id = ? ORDER BY endpoint").all(h).map((r) => r.endpoint);
+  assert.deepEqual(of(1), [A_PHONES[1]]);
+  assert.deepEqual(of(2), [A_PHONES[0], B_PHONE]);
+  // B filling its ten places takes none of A's, and A's newer phones take none of B's.
+  const add = async (h, name) => (t.mock.timers.tick(1), h("POST", "/api/push/sub", await phone(`https://web.push.apple.com/${name}`)));
+  for (let i = 0; i < 12; i++) await add(b, "more" + i);
+  assert.deepEqual(of(1), [A_PHONES[1]]);
+  assert.equal(of(2).length, 10);
+  for (const n of ["new1", "new2", "new3"]) await add(a, n);
+  await add(b, "more12");
+  assert.equal(of(2).length, 10);
+  await add(b, "new1"); // moves in: it needs a place like any new phone
+  assert.equal(of(2).length, 10);
+  assert.equal(of(1).length, 3);
+});
+
+// ---- daily jobs ----
+
+test("daily: personal houses get their own idea, the rest share one a day, made only when there is such a house", async (t) => {
+  clock(t, Date.parse("2026-12-10T08:00:00Z"));
+  const env = await fakeEnv();
+  const owners = () => env.db.prepare("SELECT house_id FROM house_daily WHERE data IS NOT NULL ORDER BY house_id").all().map((r) => r.house_id);
+  const ai = model(dayData("Fainá"));
+  await cron(Date.now(), env, ai.make);
+  assert.deepEqual(owners(), [1]);
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0), (3, 0)");
+  await cron(Date.now(), env, ai.make);
+  await cron(Date.now(), env, ai.make);
+  assert.deepEqual(owners(), [0, 1]);
+  t.mock.timers.setTime(NOON);
+  for (const h of [2, 3]) assert.equal((await as(env, h)("GET", "/api/today")).body.idea.dish, "Fainá");
+  // each saves its own copy
+  const ids = [];
+  for (const h of [2, 3]) ids.push((await as(env, h)("POST", "/api/today/save", { day: DAY })).body.id);
+  assert.equal(new Set(ids).size, 2);
+  for (const [i, h] of [2, 3].entries()) assert.equal((await as(env, h)("GET", "/api/today")).body.idea.row_id, ids[i]);
+});
+
+test("daily: the household's idea failing does not stop the shared one, and the run still shows as failed", async (t) => {
+  clock(t, Date.parse("2026-12-10T08:00:00Z"));
+  const env = await fakeEnv();
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0)");
+  let n = 0; // the first house's call, and the one without web search
+  const make = () => ({ beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: n++ < 2 ? "{}" : json(dayData("Fainá")) }] }) } } });
+  await assert.rejects(cron(Date.now(), env, make), /daily failed/);
+  assert.deepEqual(env.db.prepare("SELECT house_id FROM house_daily WHERE data IS NOT NULL").all().map((r) => r.house_id), [0]);
+});
+
+test("daily push: each house at its hour, once, to its phones; one that fails does not stop the others", async (t) => {
+  clock(t);
+  const sent = pushServices(t);
+  const { env, b } = await twoHouses(); // A at 7:00
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (3, 0), (4, 1)"); // 3 has no phone; 4 can't read its day
+  env.db.exec(`INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (4, '${DAY}', 'not json', 0)`);
+  env.db.prepare("INSERT INTO house_daily (house_id, day, data, claimed_at) VALUES (0, ?, ?, 0)").run(DAY, json(dayData("Fainá")));
+  await b("POST", "/api/push/settings", { endpoint: B_PHONE, hour: 10 });
+  const at = (h) => dailyPush(Date.parse(`${DAY}T00:00:00Z`) + (h + 3) * 3_600_000, env);
+  await at(6);
+  assert.deepEqual(sent, []);
+  await at(7);
+  assert.deepEqual(sent.splice(0).sort(), A_PHONES);
+  await at(8);
+  assert.deepEqual(sent, []);
+  env.db.prepare("UPDATE houses SET id = 5 WHERE id = 2").run(); // B after the one that fails
+  for (const tb of ["push_subs", "house_settings"]) env.db.exec(`UPDATE ${tb} SET house_id = 5 WHERE house_id = 2`);
+  const p4 = await phone("https://web.push.apple.com/four");
+  env.db.prepare("INSERT INTO push_subs (house_id, endpoint, p256dh, auth, created_at) VALUES (4, ?, ?, ?, 0)").run(p4.endpoint, p4.keys.p256dh, p4.keys.auth);
+  await assert.rejects(at(10));
+  assert.deepEqual(sent.splice(0), [B_PHONE]);
+  await assert.rejects(at(11)); // only the unread one is still owed
+  assert.deepEqual(sent, []);
+  assert.deepEqual(env.db.prepare("SELECT house_id FROM house_daily WHERE pushed_at IS NOT NULL ORDER BY house_id").all().map((r) => r.house_id), [1, 5]);
+});
+
+test("memory: the daily summary reads and writes personal houses only", async () => {
+  const env = await fakeEnv();
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0)");
+  for (const h of [1, 2]) for (let i = 0; i < 6; i++)
+    env.db.prepare("INSERT INTO history (house_id, dish, plan, dish_key, note, favorite) VALUES (?, ?, ?, ?, ?, 1)").run(h, `Plato ${h}-${i}`, json(plan("x")), `plato ${h}-${i}`, `nota ${h}-${i}`);
+  env.db.prepare("INSERT INTO history (house_id, dish, plan, dish_key, recipe, recipe_src) VALUES (2, 'Mía 2-7', '{}', 'm', ?, 'mine'), (2, 'Mía 2-7', '{}', 'm', ?, 'mine'), (2, 'Mía 2-7', '{}', 'm', ?, 'mine')").run(...Array(3).fill(json(recipe("cosa 2-8"))));
+  const ai = model({ lines: ["Les gusta bien dorado."] });
+  assert.equal(await remember(env, ai.make), true);
+  assert.equal(ai.asked.length, 1);
+  assert.doesNotMatch(ai.asked[0], /2-\d/);
+  assert.equal((await as(env, 1)("GET", "/api/memory")).body.lines.length, 1);
+  assert.deepEqual((await as(env, 2)("GET", "/api/memory")).body.lines, []);
+});
+
+test("limits: each house has its own", async (t) => {
+  pushServices(t);
+  const { env, a, b } = await twoHouses();
+  const keys = [];
+  env.MODEL_LIMIT = { limit: async ({ key }) => (keys.push(key), { success: false }) };
+  for (const h of [a, b]) for (const p of ["/api/suggest", "/api/push/test"]) assert.equal((await h("POST", p, {})).status, 429);
+  assert.deepEqual(keys, ["model:1", "push:1", "model:2", "push:2"]);
+});
