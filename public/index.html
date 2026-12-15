@@ -70,7 +70,7 @@ h1:focus{outline:0}
   padding:env(safe-area-inset-top) max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));
   background:var(--leather),linear-gradient(#9A5C32,#6E3D1E);border-bottom:1px solid #45230D;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 2px 6px rgba(50,25,5,.35)}
-.bar-in{position:relative;height:60px;max-width:520px;margin:auto;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+.bar-in{position:relative;height:60px;max-width:520px;margin:auto;display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center}
 .bar-in::after{content:"";position:absolute;left:0;right:0;bottom:4px;border-top:1.5px dashed rgba(244,220,178,.62);filter:drop-shadow(0 1px 0 rgba(40,15,0,.5))}
 .brand{grid-column:2;display:flex;align-items:center;gap:8px;font:700 23px/1 var(--f-display);color:#FFF1D6;text-shadow:0 -1px 0 rgba(40,15,0,.6)}
 .brand img{width:30px;height:30px}
@@ -142,10 +142,12 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
 .links{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}
 .links a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;color:var(--ink-2);font-size:15px}
 p.links{display:block;font-size:15px;text-align:center;text-wrap:balance}
-p.links a{padding:0 2px}
+/* inline links: a tall one would stretch only its own line, and where the text breaks depends on the phone's font */
+p.links a{display:inline;padding:13px 0}
+#v-gate p.links{margin:16px 0 10px}
 
 /* Landing: what a signed-out browser visitor sees. Installed or signed-in phones never get here. */
-main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(safe-area-inset-bottom))} /* no tab bar to clear */
+html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(safe-area-inset-bottom))} /* no tab bar to clear */
 .app #v-land{display:none}
 #v-land{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
 #v-land .title{margin-bottom:8px;text-wrap:balance}
@@ -166,8 +168,8 @@ main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(safe-area-inset-b
   .land-demo .facts div+div{border-left:0;border-top:1px solid #DDD2B4;box-shadow:none}
 }
 @media (min-width:900px){
-  main:has(#v-land:not([hidden])){max-width:1000px;padding-top:max(36px,11vh)}
-  body:has(#v-land:not([hidden])) .bar-in{max-width:968px} /* the stitching runs as wide as the page below it */
+  html:not(.app) main:has(#v-land:not([hidden])){max-width:1000px;padding-top:max(36px,11vh)}
+  html:not(.app) body:has(#v-land:not([hidden])) .bar-in{max-width:968px} /* the stitching runs as wide as the page below it */
   #v-land{grid-template-columns:minmax(0,1fr) 400px;column-gap:88px;row-gap:28px;align-items:start}
   #v-land .title{font-size:46px;margin-bottom:14px}
   .land-intro .sub{font-size:19px;text-wrap:balance}
@@ -225,7 +227,7 @@ main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(safe-area-inset-b
 .note{--lh:30px;--ry:15px;margin-bottom:16px}
 .hand{font:400 19px/30px var(--f-hand);color:var(--blue);white-space:pre-wrap}
 .note .sub{line-height:30px}
-.note textarea{display:block;width:100%;min-height:90px;padding:0;border:0;border-radius:3px;background:none;resize:vertical}
+.note textarea{display:block;width:100%;min-height:90px;padding:0;border:0;border-radius:3px;background:none;overflow:hidden;resize:none}
 .note .acts{display:flex;gap:10px;margin-top:14px}
 .picks{display:flex;flex-wrap:wrap;gap:16px 8px;margin-top:12px}
 .picks .chip{padding:0 11px}
@@ -293,7 +295,7 @@ li:last-child>.row{border-bottom:0}
 .row b{display:block;font-size:17px;line-height:1.3}
 .row .info{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:3px;font-size:14px;color:var(--ink-2)}
 .pill{padding:1px 7px;border:1px solid #CDBE93;border-radius:10px;background:#FFFBEA;font:700 13px/1.4 var(--f-ui);color:var(--ink);box-shadow:inset 0 1px 0 #fff}
-.row .hand{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:16.5px;line-height:1.35;margin-top:3px}
+.row .hand{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:16.5px;line-height:1.35;margin:3px -4px -3px;padding:0 4px 3px} /* room for the tails of g, j, y: overflow cuts at the padding edge */
 .go{font-size:24px;line-height:1;color:#A8966F;text-align:right}
 .blank{padding:22px 18px 22px 60px;color:var(--ink-2)}
 .blank .btn{margin-top:12px}
@@ -302,6 +304,7 @@ li:last-child>.row{border-bottom:0}
 .tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;justify-content:center;gap:4px;
   padding:9px max(6px,env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left));
   background:var(--leather),linear-gradient(#8A5029,#633519);border-top:1px solid #45230D;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 -2px 6px rgba(50,25,5,.25)}
+.typing .tabs{visibility:hidden} /* iOS floats the bar above the keyboard, over the form */
 .tabs::before{content:"";position:absolute;left:0;right:0;top:3px;border-top:1.5px dashed rgba(244,220,178,.62);filter:drop-shadow(0 1px 0 rgba(40,15,0,.5));pointer-events:none}
 .tab{flex:1;max-width:254px;min-height:52px;display:grid;justify-items:center;align-content:center;gap:2px;border:0;border-radius:8px;background:none;
   color:#EBD2A8;font:700 12.5px var(--f-ui);text-shadow:0 -1px 0 rgba(40,15,0,.6)}
@@ -377,6 +380,7 @@ li:last-child>.row{border-bottom:0}
 .slip b+span{flex:1;min-width:0;font-weight:700;font-size:15.5px}
 /* The smallest phones: a word in place of a code needs the room. */
 @media (max-width:340px){
+  .brand{font-size:20px;gap:6px}
   .facts dd{font-size:19px}
   .slip b{font-size:20px}
   .slip b+span{font-size:14px}
@@ -404,6 +408,8 @@ li:last-child>.row{border-bottom:0}
 .when{margin-bottom:12px}
 .when label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:700}
 .when .field{flex:none;width:auto;min-width:120px;min-height:44px;padding:8px 12px;font-weight:700}
+/* Phones paint an empty time field as a blank box; computers already show --:-- */
+@media (pointer:coarse){.when .field{position:relative}.when .field:not(.set)::before{content:"Elegir";position:absolute;left:12px;top:50%;transform:translateY(-50%);color:#8F7C62;font-weight:400}}
 .when .hint{margin-top:6px;text-align:left}
 .glass{margin-bottom:14px;padding:14px 12px 15px;border:1px solid #4A3D33;border-radius:10px;background:linear-gradient(#3B2A20,#1B110B);color:#EFEAE0;text-align:center;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 1px 0 #fff,0 12px 18px -13px rgba(var(--shade),.6)}

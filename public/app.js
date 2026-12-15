@@ -97,6 +97,9 @@ const LAND = !document.documentElement.classList.contains('app'); // decided in 
 $('v-land').hidden = !LAND;
 // No pinch zoom in the installed app (they asked): iOS ignores user-scalable=no, but not a cancelled gesture. In a browser, zoom stays.
 document.addEventListener('gesturestart', (e) => { if (standalone()) e.preventDefault(); });
+// Keyboard open = the visible height drops well below the page's; times scale, so a pinch zoom is not taken for one.
+window.visualViewport?.addEventListener('resize', () =>
+  document.documentElement.classList.toggle('typing', visualViewport.height * visualViewport.scale < document.documentElement.clientHeight * 0.75));
 const key = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC'); // same as the server's cache key
 const h = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -345,7 +348,7 @@ const heatWord = (t) => t <= 150 ? 'bajo' : t <= 190 ? 'medio' : t <= 220 ? 'fue
 /* Oven window: every class and offset comes from the lookups above, never from API text. */
 function oven(step) {
   const svg = $('t-oven').content.firstElementChild.cloneNode(true);
-  if (!step) { svg.classList.toggle('any', !localStorage.getItem(KEY)); return svg; } // the A to D levels are the household oven's
+  if (!step) { svg.classList.toggle('any', DEMO ? DEMO_ANY : !localStorage.getItem(KEY)); return svg; } // the A to D levels are the household oven's
   const prog = PROGRAMS[step.program];
   for (const k of prog ? prog[1] : '') svg.querySelector(EL[k]).classList.add('on');
   const lv = LEVELS[step.position];
@@ -624,8 +627,9 @@ function paintNote(editing) {
   $('note-form').hidden = !editing;
   $('note-acts').hidden = editing;
   $('note-edit').textContent = note ? 'Editar nota' : 'Agregar nota';
-  if (editing) { $('note-input').value = note; $('note-input').focus(); }
+  if (editing) { $('note-input').value = note; memFit($('note-input')); $('note-input').focus(); }
 }
+$('note-input').addEventListener('input', (e) => memFit(e.target));
 
 // A quick pick adds to the note, never saves it: a saved note replaces the last one.
 $('note-picks').addEventListener('click', (e) => {
@@ -636,7 +640,7 @@ $('note-picks').addEventListener('click', (e) => {
   if (!v.replace(/[.!?]+$/, '').endsWith(c)) {
     const s = v ? v + (/[.!?]$/.test(v) ? ' ' : '. ') + c : c;
     if (s.length > t.maxLength) toast('La nota ya está llena.');
-    else t.value = s;
+    else { t.value = s; memFit(t); }
   }
   t.focus();
 });
@@ -1791,6 +1795,7 @@ function readyAt(when, steps) {
 }
 function paintWhen(when, steps) {
   const r = readyAt(when, steps), hint = when.querySelector('.hint');
+  when.querySelector('input').classList.toggle('set', !!r);
   hint.hidden = !r;
   if (r) hint.textContent = r.late ? 'No llega a tiempo: empieza ya.' : (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(r.start) + '.';
 }

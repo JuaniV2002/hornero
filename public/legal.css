@@ -28,7 +28,7 @@ h1:focus{outline:0}
   padding:env(safe-area-inset-top) max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));
   background:var(--leather),linear-gradient(#9A5C32,#6E3D1E);border-bottom:1px solid #45230D;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 2px 6px rgba(50,25,5,.35)}
-.bar-in{position:relative;height:60px;max-width:520px;margin:auto;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+.bar-in{position:relative;height:60px;max-width:520px;margin:auto;display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center}
 .bar-in::after{content:"";position:absolute;left:0;right:0;bottom:4px;border-top:1.5px dashed rgba(244,220,178,.62);filter:drop-shadow(0 1px 0 rgba(40,15,0,.5))}
 .brand{grid-column:2;display:flex;align-items:center;gap:8px;font:700 23px/1 var(--f-display);color:#FFF1D6;text-shadow:0 -1px 0 rgba(40,15,0,.6)}
 .brand img{width:30px;height:30px}
@@ -75,3 +75,4 @@ main{max-width:712px;margin:auto;padding:20px max(16px,env(safe-area-inset-right
   .doc{padding:44px 52px 52px}
   .doc .title{font-size:34px}
 }
+@media (max-width:340px){.brand{font-size:20px;gap:6px}}
