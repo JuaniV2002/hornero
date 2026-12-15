@@ -58,13 +58,34 @@ const inbox = (email) => email.replace(/^([^+]+)\+[^@]*/, "$1");
 // An IPv6 customer holds a whole /64, so that is what counts as one address.
 export const network = (ip) => (ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip);
 
+// The app's leather bar and paper card, in what mail apps understand: tables, inline styles, pictures from our own site. With pictures
+// blocked the bar is plain brown. The code stays one run of digits, so the phone can offer it and it copies whole.
+const SITE = "https://mihornero.com";
+const mailHtml = (code) => `<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="only light"><meta name="supported-color-schemes" content="light"><title>Tu código de Hornero</title></head>
+<body style="margin:0;padding:0;background:#ECE3CF">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ECE3CF"><tr><td align="center" style="padding:24px 12px 32px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:440px;border-collapse:separate">
+<tr><td align="center" bgcolor="#7E4A27" background="${SITE}/leather.jpg" style="padding:5px 6px;background-position:center;background-size:600px 72px;border:1px solid #45230D;border-radius:10px 10px 0 0">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:13px 0;border-top:1px dashed #D9BC8C;border-bottom:1px dashed #D9BC8C;font:700 23px/32px 'American Typewriter',Rockwell,'Roboto Slab',Georgia,serif;color:#FFF1D6;text-shadow:0 -1px 0 #280F00"><img src="${SITE}/oven-96.png" alt="" width="32" height="32" style="vertical-align:middle;border:0"> <span style="vertical-align:middle">Hornero</span></td></tr></table>
+</td></tr>
+<tr><td align="center" bgcolor="#FFFDF6" style="padding:26px 20px 24px;border:1px solid #D8CBA9;border-top:0;border-radius:0 0 10px 10px;box-shadow:0 2px 5px rgba(70,40,10,.2);font:16px/1.45 'Helvetica Neue',Helvetica,Arial,sans-serif;color:#65503A">
+<p style="margin:0 0 16px;font:700 20px/1.25 'American Typewriter',Rockwell,'Roboto Slab',Georgia,serif;color:#2B1B10">Tu código para entrar</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate"><tr><td align="center" bgcolor="#FAF1C4" style="padding:14px 18px 14px 26px;border:1px solid #B5A074;border-radius:8px;box-shadow:inset 0 1px 3px rgba(70,40,10,.25);font:700 36px/1.2 'American Typewriter',Rockwell,'Roboto Slab',Georgia,serif;letter-spacing:8px;color:#2B1B10;white-space:nowrap">${code}</td></tr></table>
+<p style="margin:16px 0 0">Vence en 10 minutos.</p>
+<p style="margin:4px 0 0;font-size:14px">Si no lo pediste, ignorá este mail.</p>
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+
 async function mailCode(env, email, code) {
   await env.EMAIL.send({
     from: MAIL_FROM,
     to: email,
     subject: `${code} es tu código de Hornero`,
     text: `Tu código para entrar a Hornero es ${code}.\n\nVence en 10 minutos. Si no lo pediste, ignorá este mail.`,
-    html: `<p>Tu código para entrar a Hornero es</p><p style="font-size:32px;font-weight:bold;letter-spacing:4px">${code}</p><p>Vence en 10 minutos. Si no lo pediste, ignorá este mail.</p>`,
+    html: mailHtml(code),
   });
 }
 
