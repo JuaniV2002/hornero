@@ -20,7 +20,8 @@ self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const url = e.notification.data?.url || "/";
   e.waitUntil((async () => {
-    const [win] = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const win = wins.find((w) => new URL(w.url).pathname === "/"); // the legal pages have no listener
     if (win) {
       await win.focus();
       win.postMessage({ open: url });

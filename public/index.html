@@ -116,6 +116,45 @@ main{max-width:520px;margin:auto;padding:22px max(16px,env(safe-area-inset-right
   #v-gate form{margin-top:14px}
 }
 
+/* Small links to the legal pages, 44px to the finger: landing, gate, pack sheet, Cuaderno */
+.links{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}
+.links a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;color:var(--ink-2);font-size:15px}
+p.links{display:block;font-size:15px;text-align:center;text-wrap:balance}
+p.links a{padding:0 2px}
+
+/* Landing: what a signed-out browser visitor sees. Installed or signed-in phones never get here. */
+main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(safe-area-inset-bottom))} /* no tab bar to clear */
+#v-land{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+#v-land .title{margin-bottom:8px;text-wrap:balance}
+#v-land a.btn{text-decoration:none}
+.land-go{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:18px} /* side by side from about 450px */
+.land-demo .note{position:relative;z-index:1;margin:0 14px -8px 0;transform:rotate(-1.2deg)} /* the note lies on the card */
+.land-demo .step{margin:0}
+.land-price .opts{margin:0}
+.land-price .sub{margin:10px 2px 0}
+.land-price small{text-wrap:balance}
+.land-foot a:first-child{flex:0 0 100%;justify-content:center;text-align:center} /* a row of its own */
+@media (max-width:389px){.land-foot a{padding:0 3px;font-size:14px}} /* the other three fit one row down to 320 */
+@media (max-width:260px){ /* 200% text on a phone */
+  .land-go,.land-demo .step-top,.land-demo .facts{grid-template-columns:minmax(0,1fr)}
+  .land-demo .oven{width:100%;height:auto}
+  .land-price .opt{flex-wrap:wrap}
+  .land-foot a{min-width:0;overflow-wrap:anywhere}
+  .land-demo .facts div+div{border-left:0;border-top:1px solid #DDD2B4;box-shadow:none}
+}
+@media (min-width:900px){
+  main:has(#v-land:not([hidden])){max-width:1000px;padding-top:max(36px,11vh)}
+  body:has(#v-land:not([hidden])) .bar-in{max-width:968px} /* the stitching runs as wide as the page below it */
+  #v-land{grid-template-columns:minmax(0,1fr) 400px;column-gap:88px;row-gap:28px;align-items:start}
+  #v-land .title{font-size:46px;margin-bottom:14px}
+  .land-intro .sub{font-size:19px;text-wrap:balance}
+  .land-go{max-width:440px;margin-top:26px}
+  .land-demo{grid-column:2;grid-row:1 / span 3}
+  .land-price{max-width:440px}
+  .land-foot,.land-foot a:first-child{justify-content:flex-start}
+  .land-foot{margin-left:-10px}
+}
+
 /* Ask: everything sits on the 32px rule grid */
 .ask{--ry:11px}
 .ask h1{font:700 26px/32px var(--f-display);margin-bottom:16px}
@@ -464,6 +503,38 @@ li:last-child>.row{border-bottom:0}
 </header>
 
 <main>
+  <section id="v-land" hidden>
+    <div class="land-intro">
+      <h1 class="title" tabindex="-1">Tu horno, sin adivinar.</h1>
+      <p class="sub">Escribí qué vas a cocinar. Hornero te dice temperatura, tiempo y nivel para cualquier horno, y te avisa cuando está.</p>
+      <div class="land-go">
+        <button class="btn btn-main" type="button" id="land-go">Empezar</button>
+        <a class="btn" href="/?demo&amp;recetas=2">Ver cómo funciona</a>
+      </div>
+    </div>
+    <div class="land-demo" id="land-demo">
+      <h2 class="sr">Un ejemplo</h2>
+      <div class="pad ruled note">
+        <p class="sub">¿Qué cocinamos hoy?</p>
+        <p class="hand">Pollo al horno con papas</p>
+      </div>
+    </div>
+    <div class="land-price">
+      <h2 class="sr">Precio</h2>
+      <div class="ficha opts">
+        <div class="opt"><span>2 recetas para probar</span><b class="price">Gratis</b></div>
+        <div class="opt"><span>50 recetas más<small>Un solo pago. Sin suscripción. No vencen.</small></span><b class="price">$&nbsp;5.000</b></div>
+      </div>
+      <p class="sub">Guardar, cocinar y usar el reloj no gasta recetas.</p>
+    </div>
+    <footer class="links land-foot">
+      <a href="/arrepentimiento">BOTÓN DE ARREPENTIMIENTO</a>
+      <a href="/terminos">Términos</a>
+      <a href="/privacidad">Privacidad</a>
+      <a href="mailto:hola@mihornero.com">hola@mihornero.com</a>
+    </footer>
+  </section>
+
   <section id="v-gate" hidden>
     <img src="oven-312.png" alt="" width="104" height="104">
     <div data-step="mail" hidden>
@@ -475,6 +546,7 @@ li:last-child>.row{border-bottom:0}
         <button class="btn btn-main btn-wide" id="mail-btn">Mandarme el código</button>
         <p class="err" id="mail-err" role="alert" hidden></p>
       </form>
+      <p class="sub links">Al continuar aceptás los <a href="/terminos">Términos</a> y la <a href="/privacidad">Privacidad</a>.</p>
       <button class="quiet" type="button" data-to="house">Tengo un código de la casa</button>
     </div>
     <div data-step="code" hidden>
@@ -665,6 +737,7 @@ li:last-child>.row{border-bottom:0}
     <button class="quiet" type="button" id="mem-open">Memoria de la cocina</button>
     <button class="quiet" type="button" id="ins-open" hidden>Instalar Hornero</button>
     <button class="quiet" type="button" id="out" hidden>Cerrar sesión de <span id="out-mail"></span></button>
+    <div class="links" id="legal" hidden><a href="/terminos">Términos</a> <a href="/privacidad">Privacidad</a> <a href="/arrepentimiento">BOTÓN DE ARREPENTIMIENTO</a></div>
   </section>
 
   <section id="v-rnew" hidden>
@@ -755,6 +828,7 @@ li:last-child>.row{border-bottom:0}
     <div class="opt"><span>50 recetas<small>Un solo pago. No vencen.</small></span><b class="price">$&nbsp;5.000</b></div>
   </div>
   <p class="sub">Lo que ya está en tu Cuaderno sigue siendo tuyo, compres o no.</p>
+  <div class="links"><a href="/terminos">Términos</a> <a href="/arrepentimiento">BOTÓN DE ARREPENTIMIENTO</a></div>
   <button class="btn btn-main btn-wide" type="button" id="pack-go">Pagar con Mercado Pago</button>
   <p class="err" id="pack-err" role="alert" hidden></p>
   <button class="quiet" type="button" data-close>Ahora no</button>
@@ -916,6 +990,7 @@ const WHO = 'hornero_email';   // the email signed in on this phone; phones with
 const FLASH = 'hornero_flash'; // why the page reloaded to the gate ('house' | 'mail'), read once
 const PACK = 'hornero_pack';   // {at, left}: they went to Mercado Pago to pay a pack, and the answer is still to come
 const DEMO = new URLSearchParams(location.search).has('demo');
+const DEMO_ANY = DEMO && new URLSearchParams(location.search).has('recetas'); // the demo of an account: plans for any oven
 let launch = new URLSearchParams(location.search).get('v'); // ?v=today from the push, read once after the gate
 if (launch) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
 // Back from Mercado Pago: /?pago=1 plus what it adds. Read once and taken off the address; the demo keeps its address.
@@ -992,8 +1067,8 @@ async function send(path, body, method) {
   }
   if (gone) return never;
   if (res.status === 401) {
-    // At the gate nothing of an account is loaded yet: the form that asked says so. Inside, everything goes.
-    if ($('v-gate').hidden) forget(house ? 'house' : 'mail'); else localStorage.removeItem(KEY);
+    // At the gate or the landing nothing of an account is loaded yet: the form that asked says so. Inside, everything goes.
+    if (signedOut()) localStorage.removeItem(KEY); else forget(house ? 'house' : 'mail');
     throw new AuthError();
   }
   const data = await res.json().catch(() => null);
@@ -1028,6 +1103,7 @@ async function loadHistory() {
 document.addEventListener('touchstart', () => {}, { passive: true }); // iOS Safari applies :active only with a touch listener
 
 /* Views */
+const signedOut = () => !$('v-gate').hidden || !$('v-land').hidden;
 let bookY = 0; // notebook scroll, restored when coming back from a plan or an added recipe
 let editRow = null; // the row whose recipe v-redit is editing; null while adding a new one
 function show(view, back) {
@@ -1037,9 +1113,8 @@ function show(view, back) {
   endPeel();
   if (view === 'plan' && !$('v-book').hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) peel();
   $('v-book').classList.toggle('fade', view === 'book' && !!back);
-  for (const v of ['gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem']) $('v-' + v).hidden = v !== view;
-  $('tabs').hidden = view === 'gate';
-  $('bell').hidden = view === 'gate';
+  for (const v of ['land', 'gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem']) $('v-' + v).hidden = v !== view;
+  $('tabs').hidden = $('bell').hidden = view === 'gate' || view === 'land';
   const form = view === 'rnew' || view === 'redit' || view === 'mem';
   $('back').hidden = view !== 'plan' && view !== 'today' && view !== 'cook' && !form;
   $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : from === 'book' ? 'Cuaderno' : 'Cocinar';
@@ -1053,7 +1128,7 @@ function show(view, back) {
   for (const t of document.querySelectorAll('.tab')) {
     if (t.dataset.go === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   }
-  $('v-' + view).querySelector('h1').focus({ preventScroll: true });
+  if (view !== 'land') $('v-' + view).querySelector('h1').focus({ preventScroll: true });
   if (view === 'book') readLeft();
   if (back && view === 'book') { renderBook(); scrollTo(0, bookY); return; } // repaint local changes, no refetch
   scrollTo(0, 0);
@@ -2095,7 +2170,7 @@ function arrive(email) {
   if (!email) localStorage.removeItem(WHO); else { localStorage.removeItem(KEY); try { localStorage.setItem(WHO, email); } catch {} }
 }
 function paintAcct() {
-  $('out').hidden = !who;
+  $('out').hidden = $('legal').hidden = !who;
   $('out-mail').textContent = who || '';
   $('acct').hidden = !who || left == null;
   $('acct-left').textContent = left == null ? '' : leftText();
@@ -2320,6 +2395,7 @@ $('out').addEventListener('click', async () => {
     return toast(err.net ? 'No hay conexión: la sesión sigue abierta. Probá de nuevo.' : err.message);
   }
   if (avSub) await avSub.unsubscribe().catch(() => {});
+  if (DEMO_ANY) return location.assign('/'); // a visitor goes back to the landing; a reload would open the same demo
   forget();
 });
 // The account changed in another tab: this one starts over instead of mixing two accounts.
@@ -2648,7 +2724,7 @@ $('today-busy-open').addEventListener('click', openCook);
 /* Avisos (spec 4): this phone's push subscription and the house's hour for the idea of the day. */
 const AV_SEEN = 'hornero_avisos_seen';   // opened by itself once, the first time Cocinar shows
 const AV_START = 'hornero_avisos_start'; // and once more on the first "Empezar cocción"
-const demoSeen = new Set();
+const demoSeen = new Set(DEMO_ANY ? [AV_SEEN, AV_START] : []); // a stranger's first look: no avisos sheet by itself
 const seen = (k) => (DEMO ? demoSeen.has(k) : !!localStorage.getItem(k));
 const markSeen = (k) => { if (DEMO) demoSeen.add(k); else try { localStorage.setItem(k, '1'); } catch {} };
 const DEMO_AV = DEMO && new URLSearchParams(location.search).get('avisos'); // ?demo&avisos=install|unsup|nokey|ask|blocked|set shows that panel
@@ -2839,7 +2915,7 @@ $('av-off').addEventListener('click', async () => {
 // A push tapped while the app is open: the service worker says where it points.
 if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
   const u = e.data && e.data.open;
-  if (typeof u !== 'string' || !$('v-gate').hidden) return;
+  if (typeof u !== 'string' || signedOut()) return;
   const v = new URL(u, location.href).searchParams.get('v');
   if (v === 'cook') cookLaunch();
   else if (v === 'today') goToday();
@@ -2872,11 +2948,18 @@ function demoRecipe(row) {
     ingredients: [{ qty: '1', unit: 'kg', item: 'de lo principal' }, { qty: '500', unit: 'g', item: 'papas' }, { qty: '3', unit: 'cdas', item: 'aceite de oliva' }, { qty: '', unit: '', item: 'Sal y pimienta' }],
     steps: [...(steps.some((s) => s.preheat_min) ? [{ text: 'Prendé el horno así va calentando.', oven: null }] : []),
       { text: 'Cortá las papas en gajos, sin pelar.', oven: null }, { text: 'Condimentá todo con el aceite, sal y pimienta.', oven: null },
-      ...steps.map((s, i) => ({ text: i ? 'Cambiá el programa para ' + String(s.purpose || 'terminar').toLowerCase() + '.' : 'Al horno en la bandeja, con las papas alrededor.', oven: i })),
+      ...steps.map((s, i) => ({ text: i ? (isAny(s) ? 'Pasá al grill' : 'Cambiá el programa') + ' para ' + String(s.purpose || 'terminar').toLowerCase() + '.' : 'Al horno en la bandeja, con las papas alrededor.', oven: i })),
       { text: 'Dejalo reposar 5 min antes de servir.', oven: null }],
     sources: [{ title: 'Paulina Cocina', url: 'https://www.paulinacocina.net/' }, { title: 'Cookpad Argentina', url: 'https://cookpad.com/ar' }] };
 }
-function demoPlan(dish) {
+// The canned plans are for the household's oven; an account gets them for any oven.
+const DEMO_GRILL = ['P07', 'P08', 'P13'];
+function demoAny(plan) {
+  if (DEMO_ANY) for (const s of plan.steps) Object.assign(s, { program: DEMO_GRILL.includes(s.program) ? 'Grill' : 'Horno', position: { A: 'arriba', B: 'arriba', C: 'medio', D: 'abajo' }[s.position], accessory: 'asadera' });
+  return plan;
+}
+const demoPlan = (dish) => demoAny(demoCanned(dish));
+function demoCanned(dish) {
   const d = dish.toLowerCase();
   if (/empanada/.test(d)) return structuredClone(EMPANADAS);
   if (/ensalada|mate|sándwich|sandwich/.test(d)) {
@@ -2905,7 +2988,7 @@ function demoPlan(dish) {
 }
 function demoSeed() {
   const ago = (days) => new Date(Date.now() - days * 864e5).toISOString();
-  return [
+  const rows = [
     { id: 5, dish: 'Empanadas de atún', quantity: '12 empanadas', favorite: 1, created_at: ago(0), note: '', plan: structuredClone(EMPANADAS),
       recipe: { servings: R_EMPANADAS.servings, ingredients: R_EMPANADAS.ingredients, steps: R_EMPANADAS.steps }, recipe_src: 'mine' },
     { id: 4, dish: 'lasaña', quantity: 'para 4', favorite: 1, created_at: ago(1), note: 'Salió seca arriba. La próxima 10° menos y tapada con papel los primeros 20 min.',
@@ -2925,6 +3008,10 @@ function demoSeed() {
       plan: { dish: 'Tostadas', assumption: 'Calculé 4 rebanadas de pan.', tip: 'No te alejes: pasan de doradas a quemadas en segundos.', steps: [
         { program: 'P08', purpose: 'Tostar', temp_c: 280, minutes: 3, position: 'A', preheat_min: 5, accessory: 'rejilla', note: 'Dalas vuelta al minuto y medio.' } ] } },
   ];
+  if (!DEMO_ANY) return rows;
+  const any = rows.filter((r) => r.id !== 1 && r.id !== 3); // the toast and the pizza only make sense in the household's oven
+  for (const r of any) demoAny(r.plan);
+  return any;
 }
 // The cooking of src/cook.js in short (no pushes, no nudges), in real minutes. From the console: demo.cook.ends_at = Date.now() moves it on.
 const demoFirst = (plan, at) => (plan.steps[0].preheat_min > 0 ? { state: 'preheat', ends_at: at + plan.steps[0].preheat_min * 60000 } : { state: 'wait_food', ends_at: null });
@@ -2968,6 +3055,7 @@ function demoCook(path, body, method) {
   return demoCookNow();
 }
 
+if (DEMO_ANY) console.assert([...demoSeed().map((r) => r.plan), ...['empanadas', 'pollo', 'lasaña'].map(demoPlan)].every((p) => p.steps.every((s) => isAny(s) && s.temp_c <= 250 && ['arriba', 'medio', 'abajo'].includes(s.position))), 'the demo of an account shows the household\'s oven');
 async function demoApi(path, body, method) {
   demo.rows = demo.rows || demoSeed();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -3049,14 +3137,16 @@ async function demoApi(path, body, method) {
     return structuredClone(row);
   }
   if (path === '/api/memory') { // ?demo&memoria=vacia starts with nothing learned yet
-    demo.mem = demo.mem || (new URLSearchParams(location.search).get('memoria') === 'vacia' ? { lines: [], updated_at: null } : { updated_at: new Date(Date.now() - 864e5).toISOString(), lines: [
+    if (!demo.mem && new URLSearchParams(location.search).get('memoria') === 'vacia') demo.mem = { lines: [], updated_at: null };
+    if (DEMO_ANY && !demo.mem) demo.mem = { updated_at: new Date(Date.now() - 864e5).toISOString(), lines: [{ text: 'Cocino para 2, con sobras.', mine: true }, { text: 'Mi horno es a gas y dora más del fondo.', mine: true }] }; // an account only has what it writes
+    demo.mem = demo.mem || { updated_at: new Date(Date.now() - 864e5).toISOString(), lines: [
       { text: 'Les gusta bien dorado.', mine: false },
       { text: 'La lasaña a 180 °C salió seca arriba: mejor 170 °C y tapada.', mine: false },
       { text: 'Al pollo entero lo atan con hilo.', mine: false },
       { text: 'Empanadas: bandeja lisa, nivel C.', mine: false },
       { text: 'La pizza va en la pizzera perforada, bien abajo.', mine: false },
       { text: 'Las galletitas, siempre en la bandeja lisa.', mine: true },
-      { text: 'Suelen cocinar para 2, con sobras.', mine: false } ] });
+      { text: 'Suelen cocinar para 2, con sobras.', mine: false } ] };
     if (method === 'POST') { // a line they did not load as it is now is theirs
       const base = new Set(body.base), old = new Map(demo.mem.lines.map((l) => [l.text, l.mine]));
       demo.mem.lines = body.lines.map((text) => ({ text, mine: base.has(text) ? !!old.get(text) : true }));
@@ -3245,6 +3335,10 @@ $('av-unsup-how').textContent = (IOS ? 'Hace falta una versión más nueva de iO
 paintInstall();
 
 /* Start */
+const LAND_STEP = { program: 'Horno', position: 'medio', temp_c: 200, minutes: 50, preheat_min: 10, purpose: 'Cocción', accessory: 'asadera', reminders: [{ at_min: 25, text: 'Dalo vuelta' }] };
+// A phone's first visit: install first, sign in once. Not over the landing: there, it waits for Empezar.
+const firstInstall = () => { if (PLAT !== 'desktop' && !standalone() && !seen(INS_SEEN)) openInstall(); };
+$('land-go').addEventListener('click', () => { gate('mail'); firstInstall(); });
 $('demo').hidden = !DEMO;
 let flash = ''; // why the last page reloaded to the gate
 try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLASH); } catch {}
@@ -3262,10 +3356,12 @@ else if (localStorage.getItem(KEY) || who) {
   gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash ? 'Se cerró la sesión. Entrá de nuevo.' : '');
   // The session ended by itself: the avisos of that account stop on this phone too. Never for a house code, whose phones keep theirs.
   if (flash === 'mail') swReg.then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => sub && sub.unsubscribe()).catch(() => {});
-  if (!flash && PLAT !== 'desktop' && !standalone() && !seen(INS_SEEN)) openInstall(); // a phone's first visit: install first, sign in once
+  // A plain visit in a browser gets the landing. A push, an ended session and the installed app go to the gate.
+  if (!DEMO && !flash && !launch && !standalone()) { $('land-demo').append(stepCard(LAND_STEP, 0, 1)); show('land'); }
+  else if (!flash) firstInstall();
   // Still signed in (the cookie outlived what this phone kept): straight in, unless they already started typing.
   whoAmI().then((me) => {
-    if (!me || !me.email || $('v-gate').hidden || $('email').value || document.querySelector('#v-gate [data-step="mail"]').hidden) return;
+    if (!me || !me.email || !signedOut() || $('email').value || document.querySelector('#v-gate [data-step="mail"]').hidden) return;
     $('install').close(); // already in: the steps stay in Cuaderno
     arrive(me.email);
     setLeft(me.recipes_left);
@@ -3277,7 +3373,7 @@ function resume() {
   wake();
   if (document.hidden) { recipeReq.forEach((r) => (r.slept = true)); return; }
   if (!$('v-home').hidden) { paintIdeas(); freshToday(); }
-  if ($('v-gate').hidden) { loadCook(); checkPush().catch(() => {}); packBack(); } // the other phone may have moved the cooking on; a payment may have come in
+  if (!signedOut()) { loadCook(); checkPush().catch(() => {}); packBack(); } // the other phone may have moved the cooking on; a payment may have come in
   // The open row's recipe request was dropped while the app slept (iOS drops it): ask again, no tap needed.
   const req = current && recipeReq.get(current.id);
   if (req && req.err && req.net && !$('v-plan').hidden) getRecipe(current);

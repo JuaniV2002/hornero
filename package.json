@@ -2,7 +2,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "test": "node --test"
+    "test": "node --test",
+    "check:texts": "grep -n '{{[A-Z]' public/*.html; test $? -eq 1",
+    "deploy": "npm run check:texts && wrangler deploy"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0"
