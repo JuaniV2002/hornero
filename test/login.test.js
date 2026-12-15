@@ -305,6 +305,20 @@ test("session: extended at most once a week, with no write in between, and it ex
   assert.equal((await me(env, cookie)).status, 401);
 });
 
+test("session: a renewal that can't be written answers as usual, without a new cookie, and the next request renews", async (t) => {
+  clock(t);
+  const log = t.mock.method(console, "error", () => {});
+  const env = fakeEnv();
+  const cookie = await signIn(env, ANA);
+  t.mock.timers.setTime(NOW + 8 * DAY);
+  env.db.exec("CREATE TRIGGER broken BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'x'); END");
+  const res = await me(env, cookie);
+  assert.deepEqual([res.status, res.body.email, res.set], [200, ANA, null]);
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments), [["renew error", "Error"]]);
+  env.db.exec("DROP TRIGGER broken");
+  assert.match((await me(env, cookie)).set, /Max-Age=15552000$/);
+});
+
 test("cross-site: a request that changes something is refused, with the cookie and on the sign-in routes", async (t) => {
   clock(t);
   const env = fakeEnv();

@@ -123,7 +123,12 @@ export async function sessionOf(request, env) {
   if (!s) return null;
   const who = { house: s.house_id, email: s.email };
   if (s.expires_at > now + SESSION_LIFE - RENEW_EVERY) return who;
-  await env.DB.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").bind(now + SESSION_LIFE, hash).run();
+  try {
+    await env.DB.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").bind(now + SESSION_LIFE, hash).run();
+  } catch (err) {
+    console.error("renew error", err?.name); // the session is still good: the next request tries again
+    return who;
+  }
   return { ...who, cookie: cookie(token) };
 }
 
