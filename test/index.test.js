@@ -1600,10 +1600,16 @@ test("today: a saved idea whose row was deleted is not shown as saved, and the n
   assert.equal(saved.dish, "Empanadas de atún");
 });
 
-// Runs `p` while moving the mocked clock (Date and setTimeout) 2 s at a time, like the wait loop's poll.
-async function drive(t, p) {
-  let done = false;
+// Runs `p` while moving the mocked clock (Date and setTimeout) 2 s at a time, like the wait loop's poll. With `env`, the clock
+// holds until the first query: the code check before it hashes off-thread, and on a busy machine the clock would run ahead.
+async function drive(t, p, env) {
+  let done = false, asked = !env;
   p.finally(() => (done = true));
+  if (env) {
+    const prepare = env.DB.prepare;
+    env.DB.prepare = function (...a) { asked = true; return prepare.apply(this, a); };
+  }
+  while (!done && !asked) await new Promise((r) => setImmediate(r));
   for (let i = 0; !done && i < 1000; i++) {
     await new Promise((r) => setImmediate(r));
     t.mock.timers.tick(2000);
@@ -1617,7 +1623,7 @@ test("today: a phone waiting for another run gives up at about 52 s with the 502
   const env = fakeEnv();
   env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-10', ?)").run(start); // held by a run that is still asking
   const ai = fakeClient(ok(dayReply()));
-  const res = await drive(t, today(env, ai.make));
+  const res = await drive(t, today(env, ai.make), env);
   assert.equal(res.status, 502);
   assert.match((await res.json()).error, /idea/);
   assert.equal(ai.calls.length, 0);
@@ -1631,7 +1637,7 @@ test("today: a claim that goes stale while a phone waits is taken over by that p
   const env = fakeEnv();
   env.db.prepare("INSERT INTO house_daily (house_id, day, claimed_at) VALUES (1, '2026-12-10', ?)").run(start - 290_000); // stale in 10 s
   const ai = fakeClient(ok(dayReply()));
-  const res = await drive(t, today(env, ai.make));
+  const res = await drive(t, today(env, ai.make), env);
   assert.equal(res.status, 200);
   assert.equal(ai.calls.length, 1);
   assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
