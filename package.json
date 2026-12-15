@@ -7,7 +7,8 @@
     "deploy": "npm run check:texts && wrangler deploy"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.18.0"
+    "@anthropic-ai/sdk": "^1.18.0",
+    "mercadopago": "3.7.0"
   },
   "devDependencies": {
     "wrangler": "4.172.1"

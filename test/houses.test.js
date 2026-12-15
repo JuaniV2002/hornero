@@ -699,26 +699,64 @@ async function shop(t, ...orders) {
 const CHECKOUT = "https://www.mercadopago.com.ar/checkout/v1/redirect?order_id=ORD900&pref_id=777-1";
 const OK = [200, {}], RETRY = [502, {}];
 
-test("pack: buying makes an order for the house, with the email of who asks and its own key each time", async (t) => {
+const BUYER = { nombre: " Ana  María ", apellido: "Núñez-O'Neil", dni: "12.345.678" };
+
+test("pack: buying makes an order for the house, with who buys it and its own key each time", async (t) => {
   const { env, b, mp } = await shop(t);
-  assert.deepEqual(await b("POST", "/api/pack", { house: 1, price: 1, email: "otro@x.com" }), { status: 200, body: { url: CHECKOUT } });
+  env.DB.prepare("UPDATE users SET created_at = '2026-12-01 09:08:07' WHERE email = ?").bind("casa2@x.com").run();
+  assert.deepEqual(await b("POST", "/api/pack", { ...BUYER, house: 1, price: 1, email: "otro@x.com" }), { status: 200, body: { url: CHECKOUT } });
   const [{ url, init }] = mp.asked;
   assert.deepEqual([init.method, url], ["POST", "https://api.mercadopago.com/v1/orders"]);
   assert.deepEqual([init.headers.Authorization, init.headers["Content-Type"]], ["Bearer secret-token", "application/json"]);
   assert.ok(init.signal instanceof AbortSignal);
   const back = "https://mihornero.com/?pago=1";
   assert.deepEqual(JSON.parse(init.body), {
-    type: "online", processing_mode: "manual", capture_mode: "automatic_async", total_amount: "5000.00", external_reference: "house-2", expiration_time: "P1D", payer: { email: "casa2@x.com" },
-    items: [{ title: "50 recetas de Hornero", description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: "5000.00", external_code: "pack-50" }],
+    type: "online", processing_mode: "manual", capture_mode: "automatic_async", total_amount: "5000.00", external_reference: "house-2", expiration_time: "P1D", 
+    payer: { first_name: "Ana María", last_name: "Núñez-O'Neil", identification: { type: "DNI", number: "12345678" }, email: "casa2@x.com" },
+    additional_info: { "payer.registration_date": "2026-12-01T09:08:07.000Z" },
+    items: [{ title: "50 recetas de Hornero", description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: "5000.00", category_id: "virtual_goods", external_code: "pack-50" }],
     config: { statement_descriptor: "HORNERO", online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
   });
-  await b("POST", "/api/pack");
+  await b("POST", "/api/pack", BUYER);
   const keys = mp.asked.map(({ init }) => init.headers["X-Idempotency-Key"]);
   assert.match(keys[0], /^[0-9a-f-]{36}$/);
   assert.notEqual(keys[0], keys[1]);
   for (const reply of [() => Response.json({}), () => Response.json({ checkout_url: "javascript:alert(1)" }), () => new Response("", { status: 500 })]) {
     mp.reply = reply;
-    assert.equal((await b("POST", "/api/pack")).status, 502);
+    assert.equal((await b("POST", "/api/pack", BUYER)).status, 502);
+  }
+});
+
+test("pack: without a name, a surname and a DNI that can be right nothing is asked of Mercado Pago", async (t) => {
+  const { b, mp } = await shop(t);
+  const bad = [{ nombre: "" }, { nombre: " " }, { nombre: 5 }, { nombre: "a".repeat(61) }, { nombre: "<b>Ana" }, { apellido: undefined }, { apellido: "1234" }, { dni: "" }, { dni: 12345678 }, { dni: "123456" }, { dni: "123456789" }, { dni: "12a45678" }];
+  for (const part of bad) assert.equal((await b("POST", "/api/pack", { ...BUYER, ...part })).status, 400, JSON.stringify(part));
+  assert.equal((await b("POST", "/api/pack")).status, 400);
+  assert.equal(mp.asked.length, 0);
+});
+
+test("pack: an answer from Mercado Pago that starts and never ends is given up on", async (t) => {
+  const { b, mp } = await shop(t);
+  const real = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", () => real.call(AbortSignal, 20));
+  mp.reply = () => new Response(new ReadableStream({ start() {} }), { headers: { "Content-Type": "application/json" } });
+  const open = setTimeout(() => {}, 5000); // the signal's timer alone does not keep node running
+  assert.equal((await b("POST", "/api/pack", BUYER)).status, 502);
+  clearTimeout(open);
+});
+
+test("pack: what the buyer typed is never logged nor stored", async (t) => {
+  const { env, b, mp } = await shop(t);
+  mp.reply = () => Response.json({ message: "invalid 12345678 Núñez", errors: [{ message: "Núñez 12345678" }] }, { status: 400 });
+  assert.equal((await b("POST", "/api/pack", BUYER)).status, 502);
+  mp.reply = null;
+  assert.equal((await b("POST", "/api/pack", BUYER)).status, 200);
+  const logged = console.error.mock.calls.map((c) => c.arguments);
+  assert.deepEqual(logged, [["mercado pago error", 400]]);
+  const { results } = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
+  for (const { name } of results) {
+    const rows = await env.DB.prepare(`SELECT * FROM "${name}"`).all();
+    assert.doesNotMatch(JSON.stringify(rows.results), /12345678|Núñez/, name);
   }
 });
 
@@ -739,7 +777,7 @@ test("pack: without the token or the seller's id buying says so, and the rest wo
     const value = env[name];
     delete env[name];
     for (const path of ["/api/pack", "/api/pack/check"]) {
-      const no = await b("POST", path);
+      const no = await b("POST", path, BUYER);
       assert.equal(no.status, 502);
       assert.match(no.body.error, /Mercado Pago/);
     }

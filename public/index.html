@@ -418,6 +418,11 @@ li:last-child>.row{border-bottom:0}
 /* Pack of recipes: the one line of a ticket, in the sheet that sells it and under the Cuaderno of an account */
 .price{flex:none;font:700 24px/1 var(--f-display)}
 #pack .sub{margin-top:12px}
+#pack-form{margin-top:16px}
+#pack-form .field{margin:6px 0 14px}
+#pack-form .two{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+#pack-form .two .field{min-width:0}
+#pack-form .sub{margin:-6px 0 0}
 #acct{margin-top:16px}
 #acct .btn{flex:none;min-height:44px;padding:0 14px}
 @keyframes up{from{transform:translateY(28px);opacity:0}}
@@ -829,8 +834,19 @@ li:last-child>.row{border-bottom:0}
   </div>
   <p class="sub">Lo que ya está en tu Cuaderno sigue siendo tuyo, compres o no.</p>
   <div class="links"><a href="/terminos">Términos</a> <a href="/arrepentimiento">BOTÓN DE ARREPENTIMIENTO</a></div>
-  <button class="btn btn-main btn-wide" type="button" id="pack-go">Pagar con Mercado Pago</button>
-  <p class="err" id="pack-err" role="alert" hidden></p>
+  <form id="pack-form" novalidate>
+    <div class="two">
+      <div><label class="lbl" for="pay-name">Nombre</label>
+      <input class="field" id="pay-name" autocomplete="given-name" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="next" maxlength="60" required></div>
+      <div><label class="lbl" for="pay-last">Apellido</label>
+      <input class="field" id="pay-last" autocomplete="family-name" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="next" maxlength="60" required></div>
+    </div>
+    <label class="lbl" for="pay-dni">DNI</label>
+    <input class="field" id="pay-dni" inputmode="numeric" autocomplete="off" enterkeyhint="go" maxlength="12" aria-describedby="pay-why" required>
+    <p class="sub" id="pay-why">Mercado Pago los usa para verificar el pago. Hornero no los guarda.</p>
+    <button class="btn btn-main btn-wide" id="pack-go">Pagar con Mercado Pago</button>
+    <p class="err" id="pack-err" role="alert" hidden></p>
+  </form>
   <button class="quiet" type="button" data-close>Ahora no</button>
 </dialog>
 
@@ -939,7 +955,8 @@ li:last-child>.row{border-bottom:0}
    POST /api/memory {lines[], base[]}  -> the same shape, merged against base (what the editor opened with); or {error}.
    An account has a number of recipes and a daily limit of AI requests: past them, 402 (suggest) and 429 with {error}; 429 too when all the accounts together used up the day's. Not a phone with a house code.
    A pack is 50 more recipes for one payment of $ 5.000 through Mercado Pago; accounts only, the household is refused.
-   POST /api/pack                      -> {url}: Mercado Pago's checkout for one pack. The page goes there only when it is https on mercadopago.com or
+   POST /api/pack {nombre, apellido, dni} -> {url}: Mercado Pago's checkout for one pack, which gets those three and they are not stored; 400 {error} when
+                                          one can't be right. The page goes there only when it is https on mercadopago.com or
                                           mercadopago.com.ar; 502 {error} when Mercado Pago is not set up or does not answer.
    POST /api/pack/check                -> {recipes_left}, after asking Mercado Pago for this account's payments. Asked on coming back to the front with a
                                           purchase open and once after a 402, before the sheet that sells; not otherwise.
@@ -2233,13 +2250,23 @@ function openPack(out, by) {
 $('pack-open').addEventListener('click', () => openPack(left === 0, $('pack-open')));
 // The browser gives focus back by itself, except to a button that was hidden when the sheet opened, as after a 402.
 $('pack').addEventListener('close', () => {
+  $('pack-form').reset(); // a DNI doesn't wait on the screen for whoever opens it next
   for (const el of [packBy, $('dish')]) if (el && document.activeElement === document.body) el.focus();
 });
-$('pack-go').addEventListener('click', async () => {
-  $('pack-err').hidden = true;
+$('pack-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if ($('pack-go').disabled) return;
+  const nombre = $('pay-name').value.trim(), apellido = $('pay-last').value.trim(), dni = $('pay-dni').value.replace(/[.\s]/g, '');
+  const wrong = !nombre ? ['pay-name', 'Escribí tu nombre.'] : !apellido ? ['pay-last', 'Escribí tu apellido.']
+    : !/^\d{7,8}$/.test(dni) ? ['pay-dni', 'El DNI tiene 7 u 8 números.'] : null;
+  $('pack-err').hidden = !wrong;
+  if (wrong) {
+    $('pack-err').textContent = wrong[1];
+    return $(wrong[0]).focus();
+  }
   try {
     await busy($('pack-go'), 'Abriendo Mercado Pago…', async () => {
-      const url = mpUrl((await send('/api/pack', {}, 'POST')).url);
+      const url = mpUrl((await send('/api/pack', { nombre, apellido, dni }, 'POST')).url);
       if (!url) throw new Error('No pude abrir Mercado Pago. Probá de nuevo en un rato.');
       setBuying({ at: Date.now(), left });
       if (DEMO) setTimeout(packBack, 1500); else location.assign(url); // the demo goes nowhere: its payment comes in by itself

@@ -1,45 +1,53 @@
-// A pack of recipes paid with Mercado Pago, Checkout Pro on its Orders API (migration 0014). Plain fetch.
+// A pack of recipes paid with Mercado Pago, Checkout Pro on its Orders API (migration 0014), through its official SDK.
 // MP_ACCESS_TOKEN is the seller's and MP_USER_ID says which seller that is: without both nothing is sold or credited.
-// No token, email or payment is ever logged.
+// No token, payment or data of the buyer is ever logged. Their name and DNI are not stored either: they only pass through.
+import { MercadoPagoConfig, Order } from "mercadopago";
+
 export const PACK = { recipes: 50, price: 5000 }; // ARS, one payment, no expiry
 const SITE = "https://mihornero.com"; // where Mercado Pago sends the buyer back, whatever address the app was opened at
 const WAIT = 10_000; // Mercado Pago gives a notification 22 s to be answered
 const DAY = 86_400_000;
 const GIVEN_BACK = ["refunded", "charged_back"];
 
-// { status, data }. Status 0: not set up, no answer in time, or one that can't be read.
-async function ask(env, path, body) {
-  if (!env.MP_ACCESS_TOKEN || !env.MP_USER_ID) return { status: 0 };
+// What Mercado Pago answers to `call`, or undefined: not set up, refused, or no answer in time.
+// One try each: whoever asked tries again, and a notification can't wait for more. The SDK's timeout stops counting
+// once the answer starts, so `late` covers the rest of it.
+async function ask(env, call) {
+  if (!env.MP_ACCESS_TOKEN || !env.MP_USER_ID) return;
+  const signal = AbortSignal.timeout(WAIT);
+  const late = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
   try {
-    const res = await fetch(`https://api.mercadopago.com${path}`, {
-      method: body ? "POST" : "GET",
-      headers: { Authorization: `Bearer ${env.MP_ACCESS_TOKEN}`, "Content-Type": "application/json", ...(body && { "X-Idempotency-Key": crypto.randomUUID() }) },
-      body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(WAIT),
-    });
-    if (res.ok) return { status: res.status, data: await res.json() };
-    console.error("mercado pago error", res.status);
-    return { status: res.status };
+    return await Promise.race([late, call(new Order(new MercadoPagoConfig({ accessToken: env.MP_ACCESS_TOKEN, options: { timeout: WAIT, retries: 0 } })))]);
   } catch (err) {
-    console.error("mercado pago error", err?.name);
-    return { status: 0 };
+    console.error("mercado pago error", err?.status || err?.name); // never the message: it can repeat what was sent
   }
 }
 
-// Where to pay a pack for this house, or null. `email` is the account's: Mercado Pago uses it to judge the payment.
-export async function buyPack(env, house, email) {
+// The buyer as Mercado Pago wants them, from what they typed, or null when something is missing or can't be a name or a DNI.
+export function payerOf({ nombre, apellido, dni }) {
+  const [first_name, last_name] = [nombre, apellido].map((v) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : ""));
+  const number = typeof dni === "string" ? dni.replace(/[.\s]/g, "") : "";
+  const name = /^\p{L}[\p{L}\p{M}'’. -]{0,59}$/u;
+  return name.test(first_name) && name.test(last_name) && /^\d{7,8}$/.test(number) ? { first_name, last_name, identification: { type: "DNI", number } } : null;
+}
+
+// Where to pay a pack for this house, or null. `payer` is payerOf's plus the account's email, and `since` when the account was made,
+// as D1 writes it: Mercado Pago uses them to judge the payment.
+export async function buyPack(env, house, payer, since) {
   const price = PACK.price.toFixed(2), back = `${SITE}/?pago=1`; // public/index.html tells the buyer how it went
-  const { data } = await ask(env, "/v1/orders", {
+  const body = {
     type: "online",
     processing_mode: "manual",
     capture_mode: "automatic_async",
     total_amount: price,
     external_reference: `house-${house}`,
     expiration_time: "P1D",
-    payer: { email },
-    items: [{ title: `${PACK.recipes} recetas de Hornero`, description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: price, external_code: "pack-50" }],
+    payer,
+    additional_info: { "payer.registration_date": `${since.replace(" ", "T")}.000Z` }, // one flat key: nested, the API refuses it
+    items: [{ title: `${PACK.recipes} recetas de Hornero`, description: "Recetas con IA para tu cuenta, sin vencimiento", quantity: 1, unit_price: price, category_id: "virtual_goods", external_code: "pack-50" }],
     config: { statement_descriptor: "HORNERO", online: { success_url: back, failure_url: back, pending_url: back, auto_return: "approved" } },
-  });
+  };
+  const data = await ask(env, (order) => order.create({ body, requestOptions: { idempotencyKey: crypto.randomUUID() } }));
   return typeof data?.checkout_url === "string" && data.checkout_url.startsWith("https://") ? data.checkout_url : null;
 }
 
@@ -83,7 +91,7 @@ export function paidId(url, body) {
 // False when Mercado Pago could not tell, an order it doesn't know included: whoever notified has to try again.
 // Not for a test order where they don't count: the real seller's key can never read one, and Mercado Pago grades the answer.
 export async function settlePayment(env, id) {
-  const { data } = await ask(env, `/v1/orders/${id}`);
+  const data = await ask(env, (order) => order.get({ id }));
   if (data?.id !== id) return id.startsWith("ORDTST") && env.MP_TEST !== "1";
   await settle(env, data);
   return true;
@@ -95,11 +103,11 @@ export async function settlePayment(env, id) {
 // 15: each one is up to 3 queries, and an invocation has 50 on the free plan. The newest go first.
 export async function settleHouse(env, house, now = Date.now()) {
   const day = (ms) => new Date(ms).toISOString();
-  const path = `/v1/orders?external_reference=house-${house}&begin_date=${day(now - 29 * DAY)}&end_date=${day(now)}&page_size=50&status=`;
+  const options = { external_reference: `house-${house}`, begin_date: day(now - 29 * DAY), end_date: day(now), page_size: 50 };
   const statuses = ["processed", ...GIVEN_BACK];
-  const found = await Promise.all(statuses.map((status) => ask(env, path + status)));
-  if (!found.every(({ data }) => Array.isArray(data?.data))) return false;
-  const asked = found.flatMap(({ data }, i) => data.data.filter((o) => typeof o?.id === "string" && o.status === statuses[i]));
+  const found = await Promise.all(statuses.map((status) => ask(env, (order) => order.search({ options: { ...options, status } }))));
+  if (!found.every((data) => Array.isArray(data?.data))) return false;
+  const asked = found.flatMap((data, i) => data.data.filter((o) => typeof o?.id === "string" && o.status === statuses[i]));
   const orders = [...new Map(asked.map((o) => [o.id, o])).values()]; // each once; the last wins, so one refunded between two searches is not credited
   orders.sort((a, b) => Date.parse(b.created_date) - Date.parse(a.created_date));
   for (const o of orders.slice(0, 15)) await settle(env, o);

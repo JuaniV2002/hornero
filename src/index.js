@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { pushAll, vapidJwk, publicKey, unb64u } from "./push.js";
 import { ACTIONS } from "./cook.js";
 import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, network, NO_COOKIE } from "./login.js";
-import { buyPack, paidId, settlePayment, settleHouse } from "./pay.js";
+import { buyPack, paidId, payerOf, settlePayment, settleHouse } from "./pay.js";
 import { ovenOf, TIME_MAX, cleanPlan, stepReminders, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, MEMORY_PROMPT, MEMORY_SCHEMA, IDEAS_SCHEMA } from "./oven.js";
 
 const json = (data, status = 200) => Response.json(data, { status });
@@ -1232,11 +1232,16 @@ const recipesLeft = async (env, house) => (await env.DB.prepare("SELECT recipes_
 const PAY_ERR = "No pudimos conectar con Mercado Pago. Probá de nuevo en un rato.";
 
 // POST /api/pack (where to pay) and /api/pack/check (looks for payments whose notification never came).
-async function pack(env, house, email, check) {
+async function pack(request, env, house, email, check) {
   if ((await recipesLeft(env, house)) === null) return fail(403, "En esta casa las recetas no tienen límite: no hace falta comprar.");
   if (!(await allowed(env.MODEL_LIMIT, `pack:${house}`))) return fail(429, TOO_MANY); // its own key, like the test push
   if (check) return (await settleHouse(env, house)) ? json({ recipes_left: await recipesLeft(env, house) }) : fail(502, PAY_ERR);
-  const url = await buyPack(env, house, email);
+  const body = await readBody(request, 2_000);
+  if (body instanceof Response) return body;
+  const payer = payerOf(body);
+  if (!payer) return fail(400, "Revisá tu nombre, tu apellido y tu DNI.");
+  const { created_at } = await env.DB.prepare("SELECT created_at FROM users WHERE email = ?").bind(email).first();
+  const url = await buyPack(env, house, { ...payer, email }, created_at);
   return url ? json({ url }) : fail(502, PAY_ERR);
 }
 
@@ -1274,7 +1279,7 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
 async function route(request, env, pathname, { house, email }, makeClient, ctx) {
   const { method } = request;
   if (pathname === "/api/me" && method === "GET") return json({ email, house, recipes_left: email && (await recipesLeft(env, house)) }); // the household's code reads no table
-  if ((pathname === "/api/pack" || pathname === "/api/pack/check") && method === "POST") return await pack(env, house, email, pathname === "/api/pack/check");
+  if ((pathname === "/api/pack" || pathname === "/api/pack/check") && method === "POST") return await pack(request, env, house, email, pathname === "/api/pack/check");
   const model =
     method === "POST" && (pathname === "/api/suggest" || pathname === "/api/ideas" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
   if (model && !(await allowed(env.MODEL_LIMIT, `model:${house}`))) return fail(429, TOO_MANY); // one key per house: its phones share one allowance
