@@ -2290,11 +2290,11 @@ $('gate-form').addEventListener('submit', async (e) => {
   const code = $('code').value.trim();
   if (!code) return gate('house', 'Escribí el código.');
   arrive(null);
-  localStorage.setItem(KEY, code);
+  if (!DEMO) localStorage.setItem(KEY, code);
   try {
     await busy($('gate-btn'), 'Comprobando…', loadHistory); // no verify endpoint: the first real call checks the code
   } catch (err) {
-    localStorage.removeItem(KEY); // not in with it yet: a reload must come back to the gate
+    if (!DEMO) localStorage.removeItem(KEY); // not in with it yet: a reload must come back to the gate
     return gate('house', err instanceof AuthError ? 'Ese código no es. Probá de nuevo.' : err.message);
   }
   $('code').value = '';
