@@ -645,7 +645,8 @@ async function dailyAsk(env, owner, day, saved) {
 function cleanDay(out, saved) {
   const { idea, slots } = out ?? {};
   if (!idea || typeof idea.dish !== "string" || !slots || typeof slots !== "object") return null;
-  const dish32 = (v) => clean(v).slice(0, 32).trim();
+  // Cut at a word: "con cremoso grati" reads as a fault.
+  const dish32 = (v) => (clean(v).length > 32 ? clean(v).slice(0, 33).replace(/\s+\S*$/, "").slice(0, 32) : clean(v));
   const row = saved.find((r) => r.id === idea.id);
   let made;
   if (row) {

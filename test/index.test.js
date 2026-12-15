@@ -1433,7 +1433,7 @@ test("today: what the model answers is checked against the Cuaderno and cut to t
   const out = await (await today(env, fakeClient(ok(reply)).make)).json();
   // An idea from Recetas carries that row's plan and recipe, not the model's.
   assert.deepEqual(out.idea, { dish: "Lasaña", plan: plan(), recipe: { servings: "4", ingredients: ["fideos"], steps: ["Armá."] }, recipe_src: "mine", row_id: 1 });
-  assert.deepEqual(out.slots.manana, [{ dish: "Lasaña", id: 1 }, { dish: "Tostadas", id: null }, { dish: "Pan", id: null }, { dish: long.slice(0, 32).trim(), id: null }]);
+  assert.deepEqual(out.slots.manana, [{ dish: "Lasaña", id: 1 }, { dish: "Tostadas", id: null }, { dish: "Pan", id: null }, { dish: "Tostados de jamón y queso", id: null }]);
 });
 
 test("today: the model gets the saved recipes and the last days as data in the user turn, bounded in rows and characters", async (t) => {
