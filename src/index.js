@@ -1019,15 +1019,19 @@ async function savePush(request, env, house) {
   // longest: an uninstalled app's subscription is still accepted by Apple for a while, so reinstalls pile up. created_at is
   // refreshed on every save (each phone saves once a load), so it reads as "last seen".
   // Counted per house. A phone coming from another house is new here, and its switch starts on.
-  await env.DB.prepare(
-    "DELETE FROM push_subs WHERE house_id = ? AND NOT EXISTS (SELECT 1 FROM push_subs WHERE endpoint = ? AND house_id = ?) " +
-      "AND endpoint NOT IN (SELECT endpoint FROM push_subs WHERE house_id = ? ORDER BY created_at DESC LIMIT ?)"
-  ).bind(house, body.endpoint, house, house, PUSH_SUBS_MAX - 1).run();
+  // It moves only with the keys already stored, which the browser keeps when the account changes: knowing the endpoint is not enough
+  // to take a phone from its house.
   const row = await env.DB.prepare(
     "INSERT INTO push_subs (house_id, endpoint, p256dh, auth, daily, created_at) VALUES (?, ?, ?, ?, 1, ?) " +
       "ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at, " +
-      "daily = CASE WHEN house_id = excluded.house_id THEN daily ELSE 1 END, house_id = excluded.house_id RETURNING daily"
+      "daily = CASE WHEN house_id = excluded.house_id THEN daily ELSE 1 END, house_id = excluded.house_id " +
+      "WHERE house_id = excluded.house_id OR (p256dh = excluded.p256dh AND auth = excluded.auth) RETURNING daily"
   ).bind(house, body.endpoint, p256dh, auth, Date.now()).first();
+  if (!row) return fail(409, "No pudimos activar los avisos en este teléfono.");
+  // After the save, so a refused one costs no phone its place.
+  await env.DB.prepare(
+    "DELETE FROM push_subs WHERE house_id = ? AND endpoint NOT IN (SELECT endpoint FROM push_subs WHERE house_id = ? ORDER BY endpoint = ? DESC, created_at DESC LIMIT ?)"
+  ).bind(house, house, body.endpoint, PUSH_SUBS_MAX).run();
   return json({ daily: row.daily === 1, hour: await readHour(env, house) });
 }
 

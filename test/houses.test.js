@@ -298,7 +298,11 @@ test("houses: pushAll without a house reaches nobody; a phone that subscribes fr
   await pushAll(env, null, { title: "x", body: "y", url: "/" });
   assert.deepEqual(sent, []);
   await a("POST", "/api/push/settings", { endpoint: A_PHONES[0], daily: false });
-  assert.equal((await b("POST", "/api/push/sub", await phone(A_PHONES[0]))).body.daily, true); // its switch starts on
+  const stored = (endpoint) => {
+    const { p256dh, auth } = env.db.prepare("SELECT p256dh, auth FROM push_subs WHERE endpoint = ?").get(endpoint);
+    return { endpoint, keys: { p256dh, auth } };
+  };
+  assert.equal((await b("POST", "/api/push/sub", stored(A_PHONES[0]))).body.daily, true); // its switch starts on
   const of = (h) => env.db.prepare("SELECT endpoint FROM push_subs WHERE house_id = ? ORDER BY endpoint").all(h).map((r) => r.endpoint);
   assert.deepEqual(of(1), [A_PHONES[1]]);
   assert.deepEqual(of(2), [A_PHONES[0], B_PHONE]);
@@ -310,9 +314,34 @@ test("houses: pushAll without a house reaches nobody; a phone that subscribes fr
   for (const n of ["new1", "new2", "new3"]) await add(a, n);
   await add(b, "more12");
   assert.equal(of(2).length, 10);
-  await add(b, "new1"); // moves in: it needs a place like any new phone
+  t.mock.timers.tick(1);
+  assert.equal((await b("POST", "/api/push/sub", stored("https://web.push.apple.com/new1"))).status, 200); // moves in: it needs a place like any new phone
   assert.equal(of(2).length, 10);
   assert.equal(of(1).length, 3);
+});
+
+test("push: knowing a phone's endpoint is not enough to take it to another house; its own house can change its keys", async (t) => {
+  clock(t);
+  const { env, a, b } = await twoHouses();
+  for (let i = 0; i < 9; i++) await b("POST", "/api/push/sub", await phone(`https://web.push.apple.com/b-${i}`)); // B is full
+  const rows = () => env.db.prepare("SELECT * FROM push_subs ORDER BY endpoint").all();
+  const before = rows();
+  const { p256dh, auth } = before.find((r) => r.endpoint === A_PHONES[0]);
+  const other = await phone(A_PHONES[0]);
+  t.mock.timers.tick(1);
+  for (const keys of [other.keys, { p256dh, auth: other.keys.auth }, { p256dh: other.keys.p256dh, auth }]) {
+    const res = await b("POST", "/api/push/sub", { endpoint: A_PHONES[0], keys });
+    assert.deepEqual([res.status, typeof res.body.error], [409, "string"]);
+  }
+  assert.deepEqual(rows(), before); // not moved, not changed, and none of B's phones lost its place
+  assert.equal((await a("POST", "/api/push/sub", other)).status, 200);
+  const now = rows().find((r) => r.endpoint === A_PHONES[0]);
+  assert.deepEqual([now.house_id, now.p256dh, now.auth], [1, other.keys.p256dh, other.keys.auth]);
+  // The phone just saved is never the one that leaves, even when all were seen at the same moment.
+  env.db.prepare("UPDATE push_subs SET created_at = ?").run(Date.now());
+  await b("POST", "/api/push/sub", await phone("https://web.push.apple.com/zz"));
+  assert.ok(rows().some((r) => r.endpoint.endsWith("/zz")));
+  assert.equal(rows().filter((r) => r.house_id === 2).length, 10);
 });
 
 // ---- daily jobs ----
