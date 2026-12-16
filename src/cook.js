@@ -2,7 +2,7 @@
 // The object keeps the cooking under the storage key "cook" and its one alarm on the next moment something happens; the alarm
 // moves the state on and sends the push (3.3). Phones only draw what it answers, from its timestamps.
 // Pure state functions first (tested on their own), then the object, as a mixin so node tests can run it without the runtime.
-import { stepReminders } from "./oven.js";
+import { afterStove, coldOven, isStove, lightOven, stepReminders } from "./oven.js";
 import { pushAll } from "./push.js";
 
 const MIN = 60_000;
@@ -26,11 +26,12 @@ const firstState = (plan, at) => {
 };
 
 // A new cooking. With `ready_by` (to eat at that time) it waits "scheduled" until the start that gets there: step 1's
-// preheat plus every step's minutes before it, confirmations not counted. A start already due starts now, as without it.
+// preheat (and that of an oven lit after the stove) plus every step's minutes before it, confirmations not counted. A start
+// already due starts now, as without it.
 export function begin(snap, now) {
   const base = { dish: snap.dish, plan: snap.plan, plan_id: snap.plan_id ?? null, day: snap.day ?? null, step: 0, rem: 0, started_at: now };
   if (snap.ready_by != null) {
-    const at = snap.ready_by - (snap.plan.steps[0].preheat_min + snap.plan.steps.reduce((t, s) => t + s.minutes, 0)) * MIN;
+    const at = snap.ready_by - snap.plan.steps.reduce((t, s, i, all) => t + s.minutes + (i === 0 || coldOven(all, i) ? s.preheat_min : 0), 0) * MIN;
     if (at > now) return { ...base, state: "scheduled", ends_at: at, ready_by: snap.ready_by };
   }
   return { ...base, ...firstState(snap.plan, now) };
@@ -40,6 +41,19 @@ export function begin(snap, now) {
 const levelOf = (s) => `nivel ${/^(arriba|abajo)$/.test(s.position) ? "de " : ""}${s.position}`;
 const changeTo = (s) => (s.program === "Grill" ? "Pasá al grill" : `Cambiá el horno a ${s.program === "Horno" ? `${s.temp_c} °C` : s.program}`);
 const changedYet = (s) => (/^(Horno|Grill)$/.test(s.program) ? "¿Ya cambiaste el horno?" : `¿Ya cambiaste a ${s.program}?`);
+
+// The push that asks to move on to step `i`: [title, body].
+function changePush(steps, i) {
+  const s = steps[i], prev = steps[i - 1];
+  if (coldOven(steps, i)) return [lightOven(s), `Meté la comida cuando esté caliente: ${levelOf(s)}, ${s.minutes} min. Tocá cuando esté adentro.`];
+  if (afterStove(steps, i)) return [`Pasá al horno, ${s.temp_c} °C`, `${levelOf(s).replace("n", "N")}, ${s.minutes} min. Tocá cuando esté adentro.`];
+  if (!isStove(s)) return [changeTo(s), `${s.temp_c} °C, ${levelOf(s)}, ${s.minutes} min. Tocá cuando lo cambies.`];
+  const title = !isStove(prev) ? `Pasá a la hornalla, ${s.position}` : prev.accessory !== s.accessory ? `Pasá a la ${s.accessory}, ${s.position}` : `${prev.position === s.position ? "Seguí" : "Cambiá"} a ${s.position}`;
+  return [title, `En la ${s.accessory}, ${s.minutes} min. Tocá cuando esté al fuego.`];
+}
+
+// When a confirmation still pending gets its push: an oven lit at that change heats up first.
+const nudgeAt = (c) => c.since + NUDGE_MS + (c.state === "wait_change" && coldOven(c.plan.steps, c.step) ? c.plan.steps[c.step].preheat_min * MIN : 0);
 
 // Everything due up to `now`: the new cooking and the pushes it owes, in order.
 export function advance(cook, now) {
@@ -51,8 +65,8 @@ export function advance(cook, now) {
       // started_at stays: it is the cooking the phones tap on
       Object.assign(c, firstState(c.plan, c.ends_at));
       const s = c.plan.steps[0];
-      push(c.state === "preheat" ? "Prendé el horno" : "Prendé el horno y meté la comida",
-        `${c.dish}: ${s.program}, ${s.temp_c} °C, ${levelOf(s)}. Para comer a las ${hhmm(c.ready_by)}.`);
+      push(isStove(s) ? `Poné la ${s.accessory} al fuego` : c.state === "preheat" ? "Prendé el horno" : "Prendé el horno y meté la comida",
+        `${c.dish}: ${isStove(s) ? s.position : `${s.program}, ${s.temp_c} °C, ${levelOf(s)}`}. Para comer a las ${hhmm(c.ready_by)}.`);
       continue;
     }
     if (c.state === "preheat" && now >= c.ends_at) {
@@ -60,9 +74,10 @@ export function advance(cook, now) {
       push("Horno caliente", 'Meté la comida y tocá "Ya está en el horno".');
       continue;
     }
-    if ((c.state === "wait_food" || c.state === "wait_change") && !c.nudged && now >= c.since + NUDGE_MS) {
+    if ((c.state === "wait_food" || c.state === "wait_change") && !c.nudged && now >= nudgeAt(c)) {
       c.nudged = true;
-      push(c.state === "wait_food" ? "¿Ya está en el horno?" : changedYet(c.plan.steps[c.step]), "El reloj está esperando.");
+      const s = c.plan.steps[c.step];
+      push(isStove(s) ? "¿Ya está al fuego?" : c.state === "wait_food" || afterStove(c.plan.steps, c.step) ? "¿Ya está en el horno?" : changedYet(s), "El reloj está esperando.");
       continue;
     }
     if (c.state === "run") {
@@ -72,10 +87,10 @@ export function advance(cook, now) {
         const next = c.plan.steps[c.step + 1];
         if (next) {
           Object.assign(c, { state: "wait_change", step: c.step + 1, rem: 0, since: c.ends_at, ends_at: null, nudged: false });
-          push(changeTo(next), `${next.temp_c} °C, ${levelOf(next)}, ${next.minutes} min. Tocá cuando lo cambies.`);
+          push(...changePush(c.plan.steps, c.step));
         } else {
           Object.assign(c, { state: "done", done_at: c.ends_at, ends_at: null }); // when it finished, even if the alarm is late
-          push(`Listo: ${low(c.dish)}`, "Se cumplió el tiempo. Ya se puede sacar del horno.");
+          push(`Listo: ${low(c.dish)}`, `Se cumplió el tiempo. Ya se puede ${isStove(c.plan.steps[c.step]) ? "apagar el fuego" : "sacar del horno"}.`);
         }
         continue;
       }
@@ -98,7 +113,7 @@ export function advance(cook, now) {
 // When the alarm should ring next, or null when nothing is due without a tap.
 export function nextAlarm(c) {
   if (c.state === "preheat" || c.state === "scheduled") return c.ends_at;
-  if (c.state === "wait_food" || c.state === "wait_change") return c.nudged ? null : c.since + NUDGE_MS;
+  if (c.state === "wait_food" || c.state === "wait_change") return c.nudged ? null : nudgeAt(c);
   if (c.state === "run") {
     const r = stepReminders(c.plan.steps[c.step])[c.rem];
     return r ? Math.min(reminderAt(c, r), c.ends_at) : c.ends_at;

@@ -15,14 +15,16 @@
                                           plan and recipe may be objects or JSON strings; favorite may be 0/1;
                                           created_at may be ISO, "YYYY-MM-DD HH:MM:SS" (read as UTC) or epoch.
                                           recipe is null or {servings, ingredients[], steps[]}: from the assistant (recipe_src 'sonnet')
-                                          ingredients are {qty, unit, item} and steps {text, oven: plan step index | null};
+                                          ingredients are {qty, unit, item} and steps {text, oven: plan step index | null}, oven or stove;
                                           their own (recipe_src 'mine') are plain strings, and the dish is their title.
-   POST /api/ideas {items}             -> {ideas: [{dish, why, missing}]}: 1 to 3 dishes for the oven from what they have; not saved.
-                                          422 {error} when nothing fits the oven (the error says why).
+   A plan step is {program, purpose, temp_c, minutes, position, preheat_min, accessory, note, reminders?}. On the stove program is "Hornalla",
+                                          position "fuego bajo" | "fuego medio" | "fuego fuerte", accessory the pan, temp_c and preheat_min 0. steps is [] when nothing is heated.
+   POST /api/ideas {items}             -> {ideas: [{dish, why, missing}]}: 1 to 3 dishes from what they have; not saved.
+                                          422 {error} when nothing edible comes out of it (the error says why).
    POST /api/history/:id {favorite?, note?} -> any 2xx; only {adjusting} is read: true when a note the plan does not reflect yet
      started adjusting that row's plan in the background (about 30 s); GET /api/history then has the new plan.
    POST /api/history/:id {dish, servings, ingredients[], steps[]} -> edits their own recipe; answers the row.
-   POST /api/history {dish, servings, ingredients[], steps[]} -> saves their own recipe, with an oven plan; answers the row.
+   POST /api/history {dish, servings, ingredients[], steps[]} -> saves their own recipe, with a plan; answers the row.
    POST /api/history/:id/recipe        -> {recipe, recipe_src}: the assistant's recipe for that row's plan, made once and kept.
    POST /api/recipe/read {text} | {image: {media_type, data}} -> {dish, servings, ingredients[], steps[]} read from it, not saved.
    DELETE /api/history/:id             -> any 2xx; the body is ignored.
@@ -63,6 +65,11 @@ const PROGRAMS = {
 };
 // A plan for any oven, told by its own words: it has no codes nor level letters, and its texts can't talk of programs.
 const isAny = (s) => s.program === 'Horno' || s.program === 'Grill';
+// Same as in src/oven.js: a step on the stove, and an oven step that comes after one (that oven is still off).
+const isStove = (s) => s.program === 'Hornalla';
+const rems = (s) => (Array.isArray(s.reminders) ? s.reminders : []);
+const afterStove = (steps, i) => i > 0 && i < steps.length && !isStove(steps[i]) && isStove(steps[i - 1]);
+const coldOven = (steps, i) => afterStove(steps, i) && !rems(steps[i - 1]).some((r) => /^Prendé el (horno|grill)/.test(r.text)); // not lit ahead
 const EL = { t: '.el-top', T: '.el-top2', b: '.el-bot', r: '.el-ring', f: '.fan', s: '.turn', d: '.frost' };
 const LEVELS = { A: 38, B: 52, C: 66, D: 80, arriba: 38, medio: 52, abajo: 80 }; // y of the load in the oven drawing
 const ACC = {
@@ -75,6 +82,8 @@ const ACC = {
   'molde': ['tray', 'Molde'],
   'spiedo': ['spit', 'Spiedo con la espada y su soporte'], // only in plans saved before: they have no spit
 };
+const FIRES = { 'fuego bajo': ['bajo', '.95 .45'], 'fuego medio': ['medio', '1.05 .72'], 'fuego fuerte': ['fuerte', '1.2 1'] }; // [word, scale of the flame in the stove drawing]
+const PANS = { 'sartén': ['skillet', 'Sartén'], 'olla': ['pot', 'Olla'], 'cacerola': ['pot', 'Cacerola'], 'plancha': ['griddle', 'Plancha'] };
 const KEY = 'hornero_code';
 const CACHE = 'hornero_history'; // last history, so the notebook paints before the network answers
 const TODAY = 'hornero_today'; // last day of ideas, painted at once while it is still that day
@@ -340,8 +349,17 @@ function writeIn(box) {
 }
 
 const levelOf = (s) => 'nivel ' + (s.position === 'arriba' || s.position === 'abajo' ? 'de ' : '') + (s.position ?? '?');
-// What to do with the oven to start this step (same as changeTo in src/cook.js).
-const changeTo = (s) => !isAny(s) ? 'Cambiá a ' + s.program : s.program === 'Grill' ? 'Pasá al grill' : 'Cambiá el horno a ' + s.temp_c + ' °C';
+// What to do to start step `i` after the one before it (same as changePush in src/cook.js).
+function changeTo(steps, i) {
+  const s = steps[i], prev = steps[i - 1];
+  if (!prev) return ''; // paintCook asks on every step, step 1 too
+  if (coldOven(steps, i)) return 'Prendé el ' + (s.program === 'Grill' ? 'grill' : 'horno') + (isAny(s) ? '' : ' en ' + s.program + ',') + ' a ' + s.temp_c + ' °C';
+  if (afterStove(steps, i)) return 'Pasá al horno, ' + s.temp_c + ' °C';
+  if (isStove(s)) return !isStove(prev) ? 'Pasá a la hornalla, ' + s.position : prev.accessory !== s.accessory ? 'Pasá a la ' + s.accessory + ', ' + s.position : (prev.position === s.position ? 'Seguí' : 'Cambiá') + ' a ' + s.position;
+  return !isAny(s) ? 'Cambiá a ' + s.program : s.program === 'Grill' ? 'Pasá al grill' : 'Cambiá el horno a ' + s.temp_c + ' °C';
+}
+// How the first step starts.
+const startWith = (s) => isStove(s) ? 'Poné la ' + s.accessory + ' al fuego' : s.preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida';
 // Many gas ovens have no degrees on the knob.
 const heatWord = (t) => t <= 150 ? 'bajo' : t <= 190 ? 'medio' : t <= 220 ? 'fuerte' : 'máximo';
 
@@ -363,6 +381,14 @@ function oven(step) {
   return svg;
 }
 
+// The same for the stove: a pan or a pot over the flame.
+function stove(step) {
+  const svg = $('t-stove').content.firstElementChild.cloneNode(true);
+  svg.querySelector('.flame').setAttribute('transform', 'translate(71 76) scale(' + (FIRES[step.position] || FIRES['fuego medio'])[1] + ')');
+  svg.dataset.pan = (PANS[step.accessory] || PANS.olla)[0];
+  return svg;
+}
+
 function fact(label, value, word) {
   const d = h('div'), dd = h('dd', '', value);
   if (word) dd.append(h('small', '', word));
@@ -371,7 +397,7 @@ function fact(label, value, word) {
 }
 
 function stepCard(s, i, total) {
-  const prog = PROGRAMS[s.program], any = isAny(s);
+  const prog = PROGRAMS[s.program], fire = isStove(s), any = isAny(s) || fire;
   const card = h('article', 'ficha step');
   card.setAttribute('aria-label', 'Paso ' + (i + 1) + ' de ' + total);
   const head = h('h3');
@@ -380,28 +406,31 @@ function stepCard(s, i, total) {
 
   const top = h('div', 'step-top');
   const left = h('div');
-  left.append(h('p', any ? 'code any' : 'code', String(s.program ?? '?')));
+  left.append(h('p', fire ? 'code any fire' : any ? 'code any' : 'code', String(s.program ?? '?')));
   if (!any) left.append(h('p', 'pname', prog ? prog[0] : 'Este programa no figura en el horno'));
-  top.append(left, oven(s));
+  top.append(left, fire ? stove(s) : oven(s));
 
   const facts = h('dl', 'facts');
-  facts.append(fact('Temperatura', s.temp_c + ' °C', any && heatWord(s.temp_c)), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
+  if (fire) facts.append(fact('Fuego', (FIRES[s.position] || ['?'])[0]), fact('Tiempo', s.minutes + ' min'), fact('Recipiente', (PANS[s.accessory] || [, '?'])[1]));
+  else facts.append(fact('Temperatura', s.temp_c + ' °C', any && heatWord(s.temp_c)), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
 
   const how = h('ul', 'how');
-  how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
+  if (!fire) how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
   if (s.program === 'Horno') how.append(h('li', '', 'Si tu horno tiene ventilador, ponelo a ' + (s.temp_c - 20) + ' °C.'));
-  for (const r of Array.isArray(s.reminders) ? s.reminders : []) how.append(h('li', '', 'A los ' + r.at_min + ' min: ' + r.text.charAt(0).toLowerCase() + r.text.slice(1).replace(/\.?$/, '.')));
-  if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : s.accessory));
+  for (const r of Array.isArray(s.reminders) ? s.reminders : []) how.append(h('li', '', (r.at_min === 1 ? 'Al minuto: ' : 'A los ' + r.at_min + ' min: ') + r.text.charAt(0).toLowerCase() + r.text.slice(1).replace(/\.?$/, '.')));
+  if (s.accessory && !fire) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : s.accessory));
   if (s.note) how.append(h('li', '', s.note));
 
-  card.append(head, top, facts, how);
+  card.append(head, top, facts);
+  if (how.childElementCount) card.append(how);
   return card;
 }
 
 function summary(steps) {
   const cook = steps.reduce((t, s) => t + (+s.minutes || 0), 0);
-  const pre = steps.reduce((t, s) => t + (+s.preheat_min || 0), 0);
-  return (steps.length === 1 ? '1 paso' : steps.length + ' pasos') + ', ' + cook + ' min de horno' + (pre ? ' más ' + pre + ' de precalentado' : '') + '.';
+  const pre = planMin(steps) - cook; // only the preheats the timer waits for
+  const on = steps.every(isStove) ? 'hornalla' : steps.some(isStove) ? 'cocción' : 'horno';
+  return (steps.length === 1 ? '1 paso' : steps.length + ' pasos') + ', ' + cook + ' min de ' + on + (pre ? ' más ' + pre + ' de precalentado' : '') + '.';
 }
 
 function openPlan(row, origin, cached, onRecipe) {
@@ -426,7 +455,7 @@ function openPlan(row, origin, cached, onRecipe) {
     steps.forEach((s, i) => box.append(stepCard(s || {}, i, steps.length)));
   } else {
     const cold = h('article', 'ficha cold');
-    cold.append(oven(null), h('h3', '', 'Para esto no hace falta horno'), h('p', '', plan.tip || 'Se hace sin prenderlo.'));
+    cold.append(oven(null), h('h3', '', 'Va sin horno ni reloj'), h('p', '', plan.tip || 'Se hace sin prender nada.'));
     box.append(cold);
   }
   $('plan-tip').hidden = !steps.length || !plan.tip;
@@ -503,16 +532,16 @@ function paintRecipe() {
   meta.hidden = !meta.childElementCount;
 }
 
-// The oven setting, quoted from the plan step itself: the recipe text never carries these numbers.
+// The oven or stove setting, quoted from the plan step itself: the recipe text never carries these numbers.
 function slip(st) {
   // A button, not a <label for="pt-oven">: a label would add every slip to the first tab's accessible name.
   const b = h('button', 'slip'), go = h('span', 'go', '›');
   b.type = 'button';
   go.setAttribute('aria-hidden', 'true');
-  b.append(h('b', '', String(st.program ?? '?')), h('span', '', st.temp_c + ' °C, ' + st.minutes + ' min, ' + levelOf(st)), h('span', 'sr', 'Ver en el horno'), go);
+  b.append(h('b', '', String(st.program ?? '?')), h('span', '', isStove(st) ? st.position + ', ' + st.minutes + ' min, ' + st.accessory : st.temp_c + ' °C, ' + st.minutes + ' min, ' + levelOf(st)), h('span', 'sr', 'Ver la cocción'), go);
   return b;
 }
-// `slips` off on v-today, where the oven cards follow on the same screen (6.2).
+// `slips` off on v-today, where the step cards follow on the same screen (6.2).
 function recipePage(page, r, steps, slips = true) {
   page.replaceChildren();
   if (r.ingredients.length) {
@@ -538,7 +567,7 @@ function recipePage(page, r, steps, slips = true) {
   if (rest.length) {
     const list = h(rest.length > 1 ? 'ol' : 'ul');
     for (const st of rest) { const li = h('li', '', (st && st.purpose) || 'Cocción'); li.append(slip(st || {})); list.append(li); }
-    page.append(h('h2', '', 'En el horno'), list);
+    page.append(h('h2', '', 'Cocción'), list);
   }
   // The pages the assistant compared (server-checked against what the search returned). An empty list: the search
   // failed or no page passed the check. No list at all: no search was tried (their own recipe, a phone-made day, or older).
@@ -570,10 +599,10 @@ $('plan-tabs').addEventListener('change', () => { scrollTo(0, 0); paintRecipe();
 $('recipe-retry').addEventListener('click', () => getRecipe(current));
 
 // The recipe as a WhatsApp message (*bold*, _italic_, lists) for someone with another oven: temperature and time only,
-// no program, level, accessory or reminder of this one. The grill is told: every oven calls it that.
+// no program, level, accessory or reminder of this one. The grill is told: every oven calls it that. A stove step tells its fire and pan.
 function shareText(dish, r, steps) {
   const one = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-  const heat = (st) => (st.program === 'Grill' ? 'al grill, ' : '') + st.temp_c + ' °C, ' + st.minutes + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
+  const heat = (st) => isStove(st) ? st.position + ', ' + st.minutes + ' min, en la ' + st.accessory : (st.program === 'Grill' ? 'al grill, ' : '') + st.temp_c + ' °C, ' + st.minutes + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
   const out = ['*' + one(dish) + '*'];
   if (r.servings) out.push('_Rinde ' + one(r.servings) + '._');
   if (r.ingredients.length) {
@@ -589,16 +618,16 @@ function shareText(dish, r, steps) {
     r.steps.forEach((st, n) => {
       const obj = st && typeof st === 'object', i = obj ? st.oven : null;
       let line = (n + 1) + '. ' + one(obj ? st.text : st);
-      if (Number.isInteger(i) && steps[i] && !used.has(i)) { line += ' _Horno: ' + heat(steps[i]) + '._'; used.add(i); }
+      if (Number.isInteger(i) && steps[i] && !used.has(i)) { line += (isStove(steps[i]) ? ' _Hornalla: ' : ' _Horno: ') + heat(steps[i]) + '._'; used.add(i); }
       out.push(line);
     });
   }
   const rest = steps.filter((st, i) => st && !used.has(i));
   if (rest.length) {
-    out.push('', '*En el horno*');
+    out.push('', rest.some(isStove) ? '*Cocción*' : '*En el horno*');
     for (const st of rest) out.push('- ' + (st.purpose ? one(st.purpose) + ': ' : '') + heat(st) + '.');
   }
-  if (steps.length) out.push('', steps.some(isAny) ? '_Tiempos de un horno común, sin ventilador. Cada horno calienta distinto: fijate antes de sacarlo._'
+  if (!steps.every(isStove)) out.push('', steps.some(isAny) ? '_Tiempos de un horno común, sin ventilador. Cada horno calienta distinto: fijate antes de sacarlo._'
     : '_Tiempos de un horno con ventilador: en uno común puede tardar unos minutos más. Fijate antes de sacarlo._');
   const links = (Array.isArray(r.sources) ? r.sources : []).map((x) => {
     try { const u = new URL(String(x && x.url)); return u.protocol === 'https:' ? '- ' + (one(x.title) || u.hostname) + ': ' + u.href : null; } catch { return null; }
@@ -727,9 +756,9 @@ async function adjusted(id) {
 }
 
 /* Ask */
-const WAITING_IDEAS = ['Pensando qué te puede gustar…', 'Mirando qué hay de estación…', 'Revisando tus recetas…', 'Buscando algo rico para el horno…'];
-const WAITING = ['Pensando cómo va al horno…', 'Eligiendo los pasos…', 'Calculando temperatura y tiempo…', 'Viendo en qué nivel va…'];
-const WAITING_FRIDGE = ['Mirando qué tenés…', 'Pensando qué sale en el horno…', 'Eligiendo las mejores ideas…'];
+const WAITING_IDEAS = ['Pensando qué te puede gustar…', 'Mirando qué hay de estación…', 'Revisando tus recetas…', 'Buscando algo rico para hoy…'];
+const WAITING = ['Pensando cómo se cocina…', 'Eligiendo los pasos…', 'Calculando el calor y el tiempo…', 'Repasando los detalles…'];
+const WAITING_FRIDGE = ['Mirando qué tenés…', 'Pensando qué sale con eso…', 'Eligiendo las mejores ideas…'];
 function setAsking(on, dish, texts = WAITING) {
   $('ask').hidden = on;
   const wait = $('wait');
@@ -742,7 +771,7 @@ function setAsking(on, dish, texts = WAITING) {
   const rot = h('p', 'rot');
   rot.setAttribute('aria-hidden', 'true');
   for (const t of texts) rot.append(h('span', '', t));
-  wait.append(o, h('h2', '', dish), h('span', 'sr', texts === WAITING ? 'Pensando cómo hornearlo. Tarda unos segundos.' : 'Pensando qué cocinar con eso. Tarda unos segundos.'), rot);
+  wait.append(o, h('h2', '', dish), h('span', 'sr', texts === WAITING ? 'Pensando cómo hacerlo. Tarda unos segundos.' : 'Pensando qué cocinar con eso. Tarda unos segundos.'), rot);
 }
 
 let asking = 0; // the latest ask or list owns the home screen; an older reply that lands late paints nothing
@@ -1526,7 +1555,6 @@ const lowFirst = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 const hhmm = (ms) => { const d = new Date(Math.round((ms - skew) / MIN) * MIN); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }; // a server moment on this phone's clock
 const fmtH = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return s < 3600 ? fmt(ms) : Math.floor(s / 3600) + ':' + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60); }; // a scheduled start, up to 24 h
 const fmt = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60); }; // minutes up to 300, no hours
-const rems = (s) => (Array.isArray(s.reminders) ? s.reminders : []);
 const setText = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; }; // live regions speak only on a change
 
 function setCook(data) {
@@ -1595,6 +1623,7 @@ function setNext(pre, b) {
   el.replaceChildren(pre, ...(b ? [h('b', '', b)] : []));
 }
 
+const infinitive = (t) => lowFirst(t.replace(/[áéí]/, (v) => ({ 'á': 'ar', 'é': 'er', 'í': 'ir' })[v])); // "Cambiá a…" -> "cambiar a…"
 function paintCook() {
   if ($('v-cook').hidden) return;
   const c = cook, glass = $('cook-glass');
@@ -1609,16 +1638,16 @@ function paintCook() {
     for (const id of ['cook-burn', 'cook-ends', 'cook-now', 'cook-go', 'cook-hint', 'cook-tip', 'cook-pause', 'cook-cancel', 'cook-step']) $(id).hidden = true;
     return;
   }
-  const steps = c.plan.steps, s = steps[c.step], st = c.state, now = srvNow();
+  const steps = c.plan.steps, s = steps[c.step], st = c.state, now = srvNow(), fire = isStove(s), cold = coldOven(steps, c.step), moved = afterStove(steps, c.step);
   const left = st === 'paused' ? c.left_ms : c.ends_at != null ? c.ends_at - now : s.minutes * MIN;
   const fromRun = st === 'run' || (st === 'paused' && c.paused_from === 'run');
   setText('cook-dish', c.dish);
   glass.classList.toggle('idle', st !== 'preheat' && st !== 'run' && st !== 'done');
   setText('cook-what', {
-    scheduled: (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(c.ends_at),
+    scheduled: startWith(steps[0]) + ' a las ' + hhmm(c.ends_at),
     preheat: 'Precalentando',
-    wait_food: steps[0].preheat_min > 0 ? 'Meté la comida' : 'Prendé el horno y meté la comida',
-    wait_change: isAny(s) ? changeTo(s) : 'Cambiá el programa',
+    wait_food: steps[0].preheat_min > 0 ? 'Meté la comida' : startWith(steps[0]),
+    wait_change: cold ? changeTo(steps, c.step) + ' y meté la comida cuando esté caliente' : isAny(s) || fire || moved ? changeTo(steps, c.step) : 'Cambiá el programa',
     paused: 'En pausa',
     done: 'Se cumplió el tiempo',
   }[st] || (steps.length > 1 ? 'Paso ' + (c.step + 1) + ' de ' + steps.length + ': ' : '') + (s.purpose || 'Cocción'));
@@ -1627,15 +1656,15 @@ function paintCook() {
   if (st === 'run') { // always the nearest event
     const r = rems(s)[c.rem], at = cookNextAt(c), n = steps[c.step + 1], ms = at - now;
     setNext(ms < MIN ? 'En menos de 1 min: ' : 'En ' + Math.floor(ms / MIN) + ' min: ',
-      r && at < c.ends_at ? lowFirst(r.text) : n ? (n.program === 'Grill' ? 'pasar al grill, ' : 'cambiar a ' + (isAny(n) ? '' : n.program + ', ')) + n.temp_c + ' °C, ' + levelOf(n) : 'listo');
+      r && at < c.ends_at ? lowFirst(r.text) : n && (isStove(n) || fire) ? infinitive(changeTo(steps, c.step + 1)) : n ? (n.program === 'Grill' ? 'pasar al grill, ' : 'cambiar a ' + (isAny(n) ? '' : n.program + ', ')) + n.temp_c + ' °C, ' + levelOf(n) : 'listo');
   } else {
-    setNext({ scheduled: 'Para comer a las ' + hhmm(c.ready_by), preheat: 'Después: meter la comida', paused: 'Los avisos también están en pausa', done: 'Ya se puede sacar del horno' }[st] || 'El reloj arranca cuando toques el botón');
+    setNext({ scheduled: 'Para comer a las ' + hhmm(c.ready_by), preheat: 'Después: meter la comida', paused: 'Los avisos también están en pausa', done: fire ? 'Ya se puede apagar el fuego' : 'Ya se puede sacar del horno' }[st] || 'El reloj arranca cuando toques el botón');
   }
 
   // what is left, confirmations not counted
   $('cook-ends').hidden = st !== 'preheat' && st !== 'run';
   if (!$('cook-ends').hidden) {
-    const rest = steps.slice(st === 'preheat' ? c.step : c.step + 1).reduce((t, x) => t + x.minutes, 0);
+    const rest = steps.reduce((t, x, i) => t + (i > c.step || (st === 'preheat' && i === c.step) ? x.minutes + (coldOven(steps, i) ? x.preheat_min : 0) : 0), 0);
     const end = new Date(c.ends_at + rest * MIN - skew);
     setText('cook-ends', 'Termina a eso de las ' + pad2(end.getHours()) + ':' + pad2(end.getMinutes()));
   }
@@ -1663,11 +1692,11 @@ function paintCook() {
 
   const go = $('cook-go');
   go.hidden = st === 'run';
-  go.textContent = { scheduled: 'Empezar ya', preheat: 'Ya está en el horno', wait_food: 'Ya está en el horno', wait_change: isAny(s) ? 'Ya lo cambié' : 'Ya cambié el programa', paused: 'Seguir',
+  go.textContent = { scheduled: 'Empezar ya', preheat: 'Ya está en el horno', wait_food: fire ? 'Ya está al fuego' : 'Ya está en el horno', wait_change: fire ? 'Ya está al fuego' : moved ? 'Ya está en el horno' : isAny(s) ? 'Ya lo cambié' : 'Ya cambié el programa', paused: 'Seguir',
     done: c.plan_id != null ? 'Anotar cómo salió' : 'Cerrar' }[st] || '';
   go.classList.toggle('btn-main', st !== 'preheat' && st !== 'scheduled'); // cream while the oven heats: the food can go in early
   const hint = st === 'scheduled' ? 'Te avisamos cuando sea la hora.' : st === 'preheat' ? '¿Ya está caliente? Meté la comida y tocá el botón.'
-    : st === 'wait_change' && s.preheat_min > 0 ? 'El horno tarda unos minutos en llegar a ' + s.temp_c + ' °C.' : '';
+    : st === 'wait_change' && (cold || (!moved && s.preheat_min > 0)) ? 'El horno tarda unos minutos en llegar a ' + s.temp_c + ' °C.' : '';
   $('cook-hint').hidden = !hint;
   setText('cook-hint', hint);
 
@@ -1690,7 +1719,7 @@ function paintLive() {
   live.hidden = !c || !$('v-cook').hidden || !$('v-gate').hidden;
   if (live.hidden) return;
   const s = c.plan.steps[c.step], st = c.state;
-  setText('live-text', { scheduled: 'Prendé el horno a las ' + hhmm(c.ends_at), preheat: 'Precalentando', wait_food: 'Meté la comida', wait_change: changeTo(s), paused: 'En pausa', done: 'Listo: ' + lowFirst(c.dish) }[st] || c.dish);
+  setText('live-text', { scheduled: (isStove(s) ? startWith(s) : 'Prendé el horno') + ' a las ' + hhmm(c.ends_at), preheat: 'Precalentando', wait_food: isStove(s) ? startWith(s) : 'Meté la comida', wait_change: changeTo(c.plan.steps, c.step), paused: 'En pausa', done: 'Listo: ' + lowFirst(c.dish) }[st] || c.dish);
   const t = st === 'paused' ? c.left_ms : st === 'preheat' || st === 'run' ? c.ends_at - srvNow() : null;
   $('live-time').hidden = t == null;
   setText('live-time', t == null ? '' : fmt(t));
@@ -1752,7 +1781,7 @@ $('cook-pause').addEventListener('click', () => cookAct('pause'));
 $('cook-cancel').addEventListener('click', async () => {
   if (!cook) return;
   if (cook.state === 'done') { if (await cookAct('cancel')) leaveCook(); return; }
-  if (!confirm(cook.state === 'scheduled' ? '¿Cancelar la cocción programada? No te vamos a avisar.' : '¿Cancelar la cocción? Se apagan los avisos, el horno no.')) return;
+  if (!confirm(cook.state === 'scheduled' ? '¿Cancelar la cocción programada? No te vamos a avisar.' : '¿Cancelar la cocción? Se apagan los avisos, ' + (cook.plan.steps.every(isStove) ? 'el fuego' : cook.plan.steps.some(isStove) ? 'el horno y el fuego' : 'el horno') + ' no.')) return;
   if (await cookAct('cancel')) { leaveCook(); toast('Cocción cancelada'); }
 });
 $('cook-now-ok').addEventListener('click', (e) => { nowDone = e.currentTarget.dataset.k; paintCook(); });
@@ -1782,7 +1811,8 @@ function paintCookStart() {
 }
 
 // "Para comer a las": an empty time starts now. A time more than an hour ago is tomorrow's; one too close starts now.
-const planMin = (steps) => (Number.isInteger(steps[0].preheat_min) && steps[0].preheat_min > 0 ? Math.min(steps[0].preheat_min, 30) : 0) + steps.reduce((t, s) => t + s.minutes, 0);
+// The same sum as begin in src/cook.js: the preheat of step 1, and of an oven lit after the stove.
+const planMin = (steps) => steps.reduce((t, s, i) => t + s.minutes + ((i === 0 || coldOven(steps, i)) && Number.isInteger(s.preheat_min) && s.preheat_min > 0 ? Math.min(s.preheat_min, 30) : 0), 0);
 function readyAt(when, steps) {
   const v = when.querySelector('input').value;
   if (!v) return null;
@@ -1797,7 +1827,7 @@ function paintWhen(when, steps) {
   const r = readyAt(when, steps), hint = when.querySelector('.hint');
   when.querySelector('input').classList.toggle('set', !!r);
   hint.hidden = !r;
-  if (r) hint.textContent = r.late ? 'No llega a tiempo: empieza ya.' : (steps[0].preheat_min > 0 ? 'Prendé el horno' : 'Prendé el horno y meté la comida') + ' a las ' + hhmm(r.start) + '.';
+  if (r) hint.textContent = r.late ? 'No llega a tiempo: empieza ya.' : startWith(steps[0]) + ' a las ' + hhmm(r.start) + '.';
 }
 const readyBody = (when, steps) => {
   const r = readyAt(when, steps);
@@ -2055,16 +2085,16 @@ function demoRecipe(row) {
     steps: [{ text: 'Cortá los tomates y la muzzarella en rodajas.', oven: null }, { text: 'Intercalalos en una fuente con la albahaca.', oven: null }, { text: 'Salá y rociá con aceite al servir.', oven: null }], sources: [] };
   return { servings: row.quantity || '2 porciones',
     ingredients: [{ qty: '1', unit: 'kg', item: 'de lo principal' }, { qty: '500', unit: 'g', item: 'papas' }, { qty: '3', unit: 'cdas', item: 'aceite de oliva' }, { qty: '', unit: '', item: 'Sal y pimienta' }],
-    steps: [...(steps.some((s) => s.preheat_min) ? [{ text: 'Prendé el horno así va calentando.', oven: null }] : []),
+    steps: [...(steps[0].preheat_min ? [{ text: 'Prendé el horno así va calentando.', oven: null }] : []),
       { text: 'Cortá las papas en gajos, sin pelar.', oven: null }, { text: 'Condimentá todo con el aceite, sal y pimienta.', oven: null },
-      ...steps.map((s, i) => ({ text: i ? (isAny(s) ? 'Pasá al grill' : 'Cambiá el programa') + ' para ' + String(s.purpose || 'terminar').toLowerCase() + '.' : 'Al horno en la bandeja, con las papas alrededor.', oven: i })),
+      ...steps.map((s, i) => ({ text: isStove(s) ? 'En la ' + s.accessory + ', para ' + String(s.purpose || 'cocinar').toLowerCase() + '.' : afterStove(steps, i) ? 'Al horno ya caliente, hasta que esté.' : i ? (isAny(s) ? 'Pasá al grill' : 'Cambiá el programa') + ' para ' + String(s.purpose || 'terminar').toLowerCase() + '.' : 'Al horno en la bandeja, con las papas alrededor.', oven: i })),
       { text: 'Dejalo reposar 5 min antes de servir.', oven: null }],
     sources: [{ title: 'Paulina Cocina', url: 'https://www.paulinacocina.net/' }, { title: 'Cookpad Argentina', url: 'https://cookpad.com/ar' }] };
 }
 // The canned plans are for the household's oven; an account gets them for any oven.
 const DEMO_GRILL = ['P07', 'P08', 'P13'];
 function demoAny(plan) {
-  if (DEMO_ANY) for (const s of plan.steps) Object.assign(s, { program: DEMO_GRILL.includes(s.program) ? 'Grill' : 'Horno', position: { A: 'arriba', B: 'arriba', C: 'medio', D: 'abajo' }[s.position], accessory: 'asadera' });
+  if (DEMO_ANY) for (const s of plan.steps) if (!isStove(s)) Object.assign(s, { program: DEMO_GRILL.includes(s.program) ? 'Grill' : 'Horno', position: { A: 'arriba', B: 'arriba', C: 'medio', D: 'abajo' }[s.position], accessory: 'asadera' });
   return plan;
 }
 const demoPlan = (dish) => demoAny(demoCanned(dish));
@@ -2072,7 +2102,19 @@ function demoCanned(dish) {
   const d = dish.toLowerCase();
   if (/empanada/.test(d)) return structuredClone(EMPANADAS);
   if (/ensalada|mate|sándwich|sandwich/.test(d)) {
-    return { dish: 'Ensalada caprese', assumption: '', steps: [], tip: 'La caprese va fría, así que el horno descansa. Sacá los tomates de la heladera un rato antes: fríos pierden sabor.' };
+    return { dish: 'Ensalada caprese', assumption: '', steps: [], tip: 'La caprese va fría, recién armada. Sacá los tomates de la heladera un rato antes: fríos pierden sabor.' };
+  }
+  const fire = (purpose, position, minutes, accessory, note, reminders = []) => ({ program: 'Hornalla', purpose, temp_c: 0, minutes, position, preheat_min: 0, accessory, note, reminders });
+  if (/huevos? frito/.test(d)) return { dish: 'Huevo frito', assumption: 'Calculé 2 huevos.', tip: 'Sacá los huevos de la heladera un rato antes.', steps: [fire('Freír', 'fuego medio', 4, 'sartén', 'Con el aceite ya caliente; la clara tiene que quedar firme.')] };
+  if (/risotto/.test(d)) {
+    return { dish: 'Risotto de hongos', assumption: 'Calculé 160 g de arroz, para 2.', tip: 'Dejalo reposar 2 minutos tapado, con la manteca y el queso.', steps: [
+      fire('Nacarar el arroz', 'fuego medio', 3, 'olla', 'Con la cebolla ya rehogada.'),
+      fire('Cocinar con el caldo', 'fuego bajo', 18, 'olla', 'El caldo siempre caliente, de a un cucharón.', [{ at_min: 5, text: 'Agregá caldo y revolvé' }, { at_min: 14, text: 'Probá el punto del arroz' }])] };
+  }
+  if (/lomo/.test(d)) {
+    return { dish: 'Lomo sellado y al horno', assumption: 'Calculé una pieza de 800 g.', tip: 'Dejalo reposar 10 minutos antes de cortarlo.', steps: [
+      fire('Sellar', 'fuego fuerte', 12, 'sartén', 'De todos los lados, sin moverlo de más.', [{ at_min: 2, text: 'Prendé el horno a 200 °C' }]),
+      { program: 'P01', purpose: 'Terminar', temp_c: 200, minutes: 25, position: 'C', preheat_min: 10, accessory: 'bandeja lisa', note: '', reminders: [{ at_min: 20, text: 'Fijate el punto de la carne' }] }] };
   }
   if (/pollo/.test(d)) {
     return {
@@ -2164,7 +2206,7 @@ function demoCook(path, body, method) {
   return demoCookNow();
 }
 
-if (DEMO_ANY) console.assert([...demoSeed().map((r) => r.plan), ...['empanadas', 'pollo', 'lasaña'].map(demoPlan)].every((p) => p.steps.every((s) => isAny(s) && s.temp_c <= 250 && ['arriba', 'medio', 'abajo'].includes(s.position))), 'the demo of an account shows the household\'s oven');
+if (DEMO_ANY) console.assert([...demoSeed().map((r) => r.plan), ...['empanadas', 'pollo', 'lasaña', 'risotto', 'lomo'].map(demoPlan)].every((p) => p.steps.every((s) => isStove(s) || isAny(s) && s.temp_c <= 250 && ['arriba', 'medio', 'abajo'].includes(s.position))), 'the demo of an account shows the household\'s oven');
 async function demoApi(path, body, method) {
   demo.rows = demo.rows || demoSeed();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2237,7 +2279,7 @@ async function demoApi(path, body, method) {
     if (/hola/i.test(body.text)) throw new Error('Eso no parece una receta. Probá con otra foto o pegá el texto.');
     return structuredClone(US_PASTE.test(body.text) ? R_US : R_EMPANADAS);
   }
-  if (path === '/api/history') { // their own recipe: saved with an oven plan
+  if (path === '/api/history') { // their own recipe: saved with a plan
     await wait(2600);
     if (/error/i.test(body.dish)) throw new Error('No pude guardar la receta. Probá de nuevo.');
     const row = { id: demo.next++, dish: body.dish, quantity: body.servings, plan: demoPlan(body.dish), favorite: 1, note: '', created_at: new Date().toISOString(),

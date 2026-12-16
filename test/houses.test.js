@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle, cron, dailyPush, remember } from "../src/index.js";
 import { withCooking } from "../src/cook.js";
-import { AURORA, GENERAL, cleanPlan } from "../src/oven.js";
+import { AURORA, FIRES, GENERAL, PANS, cleanPlan } from "../src/oven.js";
 import { b64u, pushAll } from "../src/push.js";
 
 const CODE = "test-code";
@@ -1082,8 +1082,8 @@ async function asksOf(t, house, made) {
 // Hashes of what the household's routes sent before accounts had an oven of their own: not one byte may change by accident.
 // A wanted change to its prompts changes them here too.
 const HOUSEHOLD = {
-  plan: "56d0c1efde455e36", recipe: "dd9cdbd7be01454a", note: "603734dbf08dd10f", again: "f3a9f5b9e822d405",
-  own: "cf8597a91efe522d", "own note": "93d06e642f088866", ideas: "6437651333492801", today: "bfbf5192fe799217",
+  plan: "969b2cd385b13b38", recipe: "385adee04a343d94", note: "601e1de761445351", again: "fd21841c9e092324",
+  own: "105db4e0bd712598", "own note": "95133d4ae4914af2", ideas: "1cef82c53be86194", today: "c51f234fbb907a46",
 };
 test("oven: the household's questions to the model are the ones it always had", async (t) => {
   const asks = await asksOf(t, 1, plan("Pan"));
@@ -1141,6 +1141,59 @@ test("oven: the limits of a plan for any oven; the grill only browns at the end"
   for (const steps of [[grill], [grill, horno], [horno, grill, horno], [horno, horno, horno, horno, horno]]) assert.equal(ok(...steps), false);
   const long = cleanPlan({ ...anyPlan("Pan"), steps: [{ ...horno, minutes: 40 }, { ...grill, minutes: 300, preheat_min: 30 }] }, GENERAL).steps;
   assert.deepEqual(long.map((s) => [s.minutes, s.preheat_min]), [[40, horno.preheat_min], [10, 0]]);
+});
+
+test("oven: a stove step goes in both profiles, its zeros written here; a pair that mixes stove and oven does not", () => {
+  const pan = { program: "Hornalla", purpose: "Sellar", minutes: 8, position: "fuego fuerte", accessory: "sartén", note: "", reminders: [] };
+  for (const [oven, base] of [[GENERAL, anyPlan("Pan")], [AURORA, plan("Pan")]]) {
+    const [horno] = base.steps, clean = (...steps) => cleanPlan({ ...base, steps }, oven);
+    const s = clean(pan).steps[0];
+    assert.deepEqual([s.temp_c, s.preheat_min, s.position, s.accessory, s.minutes], [0, 0, "fuego fuerte", "sartén", 8]);
+    assert.deepEqual(clean(pan, horno).steps.map((x) => x.program), ["Hornalla", horno.program]); // sear, then oven
+    assert.deepEqual(clean(horno, pan).steps.map((x) => x.program), [horno.program, "Hornalla"]);
+    for (const bad of [{ position: horno.position }, { accessory: horno.accessory }, { accessory: "molde" }, { position: "arriba" }, { minutes: 0 }, { minutes: 301 }, { minutes: 1.5 }, { note: 1 }]) assert.ok(!clean({ ...pan, ...bad }), json(bad));
+    for (const bad of [{ position: "fuego medio" }, { accessory: "olla" }]) assert.ok(!clean({ ...horno, ...bad }), json(bad));
+    assert.ok(!clean(pan, pan, pan, pan, pan));
+  }
+  const [horno, grill] = anyPlan("Pan").steps, ok = (...steps) => !!cleanPlan({ ...anyPlan("Pan"), steps }, GENERAL);
+  assert.equal(ok(pan, grill), false); // some ovens have no grill
+  assert.ok(ok(pan, horno, grill));
+});
+
+test("oven: the app says when to light the oven after the stove, whatever the model wrote", () => {
+  const pan = (minutes, ...reminders) => ({ program: "Hornalla", purpose: "Sellar", minutes, position: "fuego fuerte", accessory: "sartén", note: "", reminders: reminders.map(([at_min, text]) => ({ at_min, text })) });
+  for (const [oven, base, light] of [[GENERAL, anyPlan("Pan"), /^Prendé el horno a \d+ °C$/], [AURORA, plan("Pan"), /^Prendé el horno en P\d\d, a \d+ °C$/]]) {
+    const horno = { ...base.steps[0], preheat_min: 10 };
+    const clean = (...steps) => {
+      const p = cleanPlan({ ...base, steps }, oven);
+      assert.deepEqual(cleanPlan(p, oven), p); // a plan adjusted later comes through again
+      return p.steps;
+    };
+    const at = (s) => (s.reminders ?? []).map((r) => (light.test(r.text) ? "luz " : "") + r.at_min);
+    assert.deepEqual(at(clean(pan(20), horno)[0]), ["luz 10"]);
+    assert.deepEqual(at(clean(pan(20, [1, "Prendé el horno"], [5, "Revolvé"]), horno)[0]), ["5", "luz 10"]); // the model's own goes
+    assert.deepEqual(at(clean(pan(20, [4, "a"], [10, "b"], [18, "c"]), horno)[0]), ["luz 9", "10", "18"]); // the last two stay
+    assert.deepEqual(at(clean(pan(11, [1, "a"]), horno)[0]), ["1", "luz 2"]);
+    assert.deepEqual(at(clean(pan(10, [1, "Prendé el horno"], [5, "b"]), horno)[0]), ["5"]); // too short: asked for at the change
+    assert.equal(clean(pan(20), { ...horno, preheat_min: 0 })[1].preheat_min, 10);
+    assert.equal(clean(horno, { ...horno, preheat_min: 0 })[1].preheat_min, 0); // already hot
+    assert.deepEqual(at(clean(pan(20, [5, "Revolvé"]))[0]), ["5"]);
+  }
+});
+
+test("oven: a stove step with stray oven numbers is stored with zeros, and its reminders stay inside the step", () => {
+  const pan = { program: "Hornalla", purpose: "Sellar", minutes: 5, position: "fuego bajo", accessory: "plancha", note: "", temp_c: 200, preheat_min: 9, reminders: [{ at_min: 5, text: "fuera" }, { at_min: 0, text: "fuera" }, { at_min: 4, text: "dentro" }] };
+  for (const [oven, base] of [[GENERAL, anyPlan("Pan")], [AURORA, plan("Pan")]]) {
+    const s = cleanPlan({ ...base, steps: [pan] }, oven).steps[0];
+    assert.deepEqual([s.temp_c, s.preheat_min, s.reminders], [0, 0, [{ at_min: 4, text: "dentro" }]]);
+  }
+});
+
+test("oven: the page knows every word of a stove step", () => {
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const of = (name) => new Function(`return ${page.match(new RegExp(`^const ${name} = (\\{.*?\\});`, "ms"))[1]}`)();
+  assert.deepEqual(Object.keys(of("FIRES")), FIRES);
+  assert.deepEqual(Object.keys(of("PANS")), PANS);
 });
 
 test("oven: the page knows every word of a plan for any oven", () => {

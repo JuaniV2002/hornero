@@ -129,6 +129,75 @@ test("cook: the pushes of a plan for any oven say what to do, with no codes", ()
   assert.deepEqual(said(run(1), NUDGE_MS), [["Pasá al grill", "230 °C, nivel de arriba, 5 min. Tocá cuando lo cambies."], ["¿Ya cambiaste el horno?", "El reloj está esperando."]]);
 });
 
+const pan = (position, minutes, accessory = "sartén") => ({ program: "Hornalla", purpose: "Cocinar", temp_c: 0, minutes, position, preheat_min: 0, accessory, note: "" });
+const horno = (over) => ({ program: "Horno", purpose: "Cocinar", temp_c: 200, minutes: 25, position: "medio", preheat_min: 10, accessory: "asadera", note: "", ...over });
+// Every push of a cooking where nobody taps until the nudge has gone out.
+function pushesOf(steps, ready_by) {
+  let c = begin({ ...snap({ dish: "Lomo", assumption: "", tip: "", steps }), ready_by }, 0), all = [];
+  while (c.state !== "done") {
+    const at = nextAlarm(c), r = at == null ? { cook: apply(c, "go", c.step, c.since + NUDGE_MS), pushes: [] } : advance(c, at);
+    c = r.cook; all.push(...r.pushes);
+  }
+  return all;
+}
+
+test("cook: the pushes of a stove plan speak of the fire and the pan, never of the oven", () => {
+  const all = pushesOf([pan("fuego fuerte", 5), pan("fuego bajo", 10), pan("fuego bajo", 4), pan("fuego medio", 6, "olla")], 60 * MIN);
+  assert.deepEqual(all.map((p) => p.title), ["Poné la sartén al fuego", "¿Ya está al fuego?", "Cambiá a fuego bajo", "¿Ya está al fuego?", "Seguí a fuego bajo", "¿Ya está al fuego?", "Pasá a la olla, fuego medio", "¿Ya está al fuego?", "Listo: lomo"]);
+  assert.match(all[0].body, /^Lomo: fuego fuerte\. Para comer a las /);
+  assert.equal(all[2].body, "En la sartén, 10 min. Tocá cuando esté al fuego.");
+  assert.equal(all.at(-1).body, "Se cumplió el tiempo. Ya se puede apagar el fuego.");
+  assert.doesNotMatch(JSON.stringify(all), /horno|°C|nivel|undefined/i);
+});
+
+test("cook: stove then oven says to light it; oven then stove says to move", () => {
+  const sear = pushesOf([pan("fuego fuerte", 8), horno()]);
+  assert.deepEqual(sear.slice(1).map((p) => [p.title, p.body]), [
+    ["Prendé el horno a 200 °C", "Meté la comida cuando esté caliente: nivel medio, 25 min. Tocá cuando esté adentro."],
+    ["¿Ya está en el horno?", "El reloj está esperando."],
+    ["Listo: lomo", "Se cumplió el tiempo. Ya se puede sacar del horno."],
+  ]);
+  assert.equal(pushesOf([pan("fuego fuerte", 8), horno({ program: "P01", position: "C" })])[1].title, "Prendé el horno en P01, a 200 °C");
+  // lit ahead by the stove step's reminder: the food goes straight in
+  const lit = { ...pan("fuego fuerte", 12), reminders: [{ at_min: 2, text: "Prendé el horno a 200 °C" }] };
+  assert.deepEqual(pushesOf([lit, horno()]).slice(1, 4).map((p) => [p.title, p.body]), [
+    ["Prendé el horno a 200 °C", "Lomo: quedan 10 min de este paso."],
+    ["Pasá al horno, 200 °C", "Nivel medio, 25 min. Tocá cuando esté adentro."],
+    ["¿Ya está en el horno?", "El reloj está esperando."],
+  ]);
+  // "¿Ya está en el horno?" waits for an oven just lit to heat, and only for that one
+  const asks = (...steps) => nextAlarm(advance({ ...begin(snap({ dish: "Lomo", steps }), 0), state: "run", step: 0, ends_at: 0 }, 0).cook);
+  assert.equal(asks(pan("fuego fuerte", 8), horno()), 10 * MIN + NUDGE_MS);
+  assert.equal(asks({ ...lit, reminders: [] }, horno()), 10 * MIN + NUDGE_MS);
+  assert.equal(asks(horno(), horno()), NUDGE_MS);
+  const back = pushesOf([horno(), pan("fuego medio", 5)]);
+  assert.deepEqual(back.slice(-3).map((p) => p.title), ["Pasá a la hornalla, fuego medio", "¿Ya está al fuego?", "Listo: lomo"]);
+  assert.match(back.at(-1).body, /apagar el fuego/);
+});
+
+test("cook: outside the household the page and the pushes name a change of step the same way, and step 1 changes nothing", () => {
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8"), line = (n) => page.match(new RegExp(`^const ${n} = .*$`, "m"))[0];
+  const changeTo = new Function(`${["isAny", "isStove", "rems", "afterStove", "coldOven"].map(line).join("\n")}\n${page.match(/^function changeTo\(.*?^}$/ms)[0]} return changeTo;`)();
+  const steps = [pan("fuego fuerte", 8), horno(), pan("fuego medio", 5), pan("fuego medio", 5), pan("fuego bajo", 5), pan("fuego bajo", 5, "olla"), horno({ program: "Grill" }), { ...pan("fuego bajo", 15), reminders: [{ at_min: 5, text: "Prendé el horno a 200 °C" }] }, horno(), pan("fuego bajo", 5), horno({ program: "P01", position: "C" })];
+  assert.equal(changeTo(steps, 0), "");
+  for (let i = 1; i < steps.length; i++) assert.equal(changeTo(steps, i), advance({ ...begin(snap({ dish: "Lomo", steps }), 0), state: "run", step: i - 1, ends_at: 0 }, 0).pushes.at(-1).title);
+});
+
+test("cook: to eat at a time, the oven lit after the stove counts its preheat; the page does the same sum", () => {
+  const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8"), line = (n) => page.match(new RegExp(`^const ${n} = .*$`, "m"))[0];
+  const planMin = new Function(`${["isStove", "rems", "afterStove", "coldOven", "planMin"].map(line).join("\n")} return planMin;`)();
+  for (const [steps, min] of [
+    [[pan("fuego fuerte", 8), horno()], 43],
+    [[pan("fuego fuerte", 8), horno(), horno({ preheat_min: 5 })], 68], // the second one finds it hot
+    [[{ ...pan("fuego fuerte", 12), reminders: [{ at_min: 2, text: "Prendé el horno a 200 °C" }] }, horno()], 37], // lit ahead
+    [[horno(), pan("fuego medio", 5)], 40],
+    [[horno(), horno({ preheat_min: 5 })], 60], // only ovens: as always
+  ]) {
+    assert.equal(begin({ ...snap({ dish: "Lomo", steps }), ready_by: 300 * MIN }, 0).ends_at, (300 - min) * MIN);
+    assert.equal(planMin(steps), min);
+  }
+});
+
 test("cook: no preheat waits for the food at once; go during preheat starts the clock early", () => {
   const plan = twoSteps();
   plan.steps[0].preheat_min = 0;
@@ -221,7 +290,7 @@ test("cook object: view shows what is due without sending; a second start answer
 // ---- reminders in the plan ----
 
 test("plan reminders: in the schema, kept when inside the step, dropped when not, absent on old rows", () => {
-  const step = RESPONSE_SCHEMA.properties.steps.items;
+  const step = RESPONSE_SCHEMA.properties.steps.items.anyOf[0];
   assert.ok(step.required.includes("reminders"));
   assert.equal(step.properties.reminders.items.additionalProperties, false);
   const p = twoSteps();
@@ -513,7 +582,7 @@ test("daily push: at the house's hour, once, to the phones with it on", async (t
   await dailyPush(Date.UTC(2026, 11, 10, 12, 0), env); // 9:00 ART, the default
   await dailyPush(Date.UTC(2026, 11, 10, 12, 0) + 30_000, env); // a second run in the same hour
   assert.deepEqual(sent.map((s) => s.url), [on.endpoint]);
-  assert.deepEqual(await on.open(sent[0].init.body), { title: "Hoy: empanadas de atún", body: "Tocá para ver la receta y cómo hornearla.", url: "/?v=today" });
+  assert.deepEqual(await on.open(sent[0].init.body), { title: "Hoy: empanadas de atún", body: "Tocá para ver la receta y cómo hacerla.", url: "/?v=today" });
 
   // another hour for the house; a day with no idea sends nothing
   env.db.prepare("INSERT INTO house_settings (house_id, name, value) VALUES (1, 'daily_hour', '21')").run();
