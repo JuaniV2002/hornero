@@ -18,6 +18,7 @@
 <header class="bar">
   <div class="bar-in">
     <a class="back" href="/">Volver</a>
+    <script>if (location.hash === '#mas') document.querySelector('.back').href = '/' + location.search + '#mas'; // opened from the app's Más</script>
     <div class="brand">
       <img src="/oven-96.webp" alt="" width="30" height="30">
       Hornero
@@ -44,6 +45,7 @@
       <li>Lo que estás cocinando, para el reloj.</li>
       <li>Si activás los avisos, la dirección que da tu teléfono para recibirlos.</li>
       <li>Si comprás, el número de la orden de Mercado Pago y cuántas recetas sumó. No guardamos tu nombre, tu DNI ni los datos de tu tarjeta.</li>
+      <li>Si nos dejás tu opinión, nos llega por email con la dirección de tu cuenta, para poder responderte. No queda guardada en la app.</li>
       <li>Para frenar abusos, un código derivado de tu conexión y de tu email, que no los muestra y se borra en los días siguientes. Además, Cloudflare cuenta los pedidos por dirección IP durante más o menos un minuto.</li>
       <li>Cuando pedís un código para entrar, tu email, hasta que lo usás o, a más tardar, hasta el día siguiente.</li>
     </ul>

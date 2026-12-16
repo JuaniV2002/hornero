@@ -526,3 +526,75 @@ test("login: /api/me drops the cookie of a dead session; no other answer does, n
   assert.deepEqual([other.status, other.set], [401, null]);
   assert.equal((await me(env, await signIn(env, ANA))).set, null);
 });
+
+// ---- feedback ----
+
+const tell = (env, text, headers) => call(env, "POST", "/api/feedback", { text }, headers);
+const counts = (env) => Object.fromEntries(env.db.prepare("SELECT key, n FROM login_counts WHERE key LIKE 'feedback:%'").all().map((r) => [r.key, r.n]));
+
+test("feedback: it is mailed as plain text to Hornero, with the account to answer to; the household has none", async (t) => {
+  clock(t);
+  const env = fakeEnv(), ana = await signIn(env, ANA);
+  env.mails.length = 0;
+  const base = { from: { email: "hola@mihornero.com", name: "Hornero" }, to: "hola@mihornero.com", subject: "Opinión sobre Hornero" };
+  const res = await tell(env, "  Me gusta.\n<b>Falta</b> algo \n", ana);
+  assert.deepEqual([res.status, res.body], [200, {}]);
+  assert.equal((await tell(env, "x".repeat(2000), { "X-Hornero-Code": CODE })).status, 200);
+  assert.deepEqual(env.mails, [{ ...base, text: "Me gusta.\n<b>Falta</b> algo\n\n(Cuenta 2)", replyTo: ANA }, { ...base, text: "x".repeat(2000) + "\n\n(Cuenta 1)" }]);
+  assert.deepEqual(counts(env), { "feedback:2": 1, "feedback:all": 2, "feedback:1": 1 });
+});
+
+test("feedback: empty, too long, not a string, signed out or from another page sends and counts nothing", async (t) => {
+  clock(t);
+  const env = fakeEnv(), ana = await signIn(env, ANA);
+  env.mails.length = 0;
+  for (const text of ["", "  \n ", "x".repeat(2001), 5, null, ["x"], undefined]) assert.equal((await tell(env, text, ana)).status, 400, String(text).slice(0, 9));
+  assert.equal((await tell(env, "x".repeat(20_001), ana)).status, 413);
+  assert.equal((await tell(env, "Hola")).status, 401);
+  assert.equal((await tell(env, "Hola", { ...ana, "Sec-Fetch-Site": "cross-site" })).status, 403);
+  assert.equal((await call(env, "GET", "/api/feedback", undefined, ana)).status, 404);
+  env.MODEL_LIMIT = { limit: async ({ key }) => ({ success: key !== "feedback:2" }) };
+  assert.equal((await tell(env, "Hola", ana)).status, 429);
+  assert.deepEqual([env.mails, counts(env)], [[], {}]);
+});
+
+test("feedback: 5 a day per house and 20 in all, until the UTC day turns", async (t) => {
+  clock(t);
+  const env = fakeEnv(), ana = await signIn(env, ANA), beto = await signIn(env, BETO);
+  env.mails.length = 0;
+  const all = await Promise.all(Array.from({ length: 8 }, () => tell(env, "Hola", ana)));
+  assert.deepEqual(all.map((r) => r.status).sort(), [200, 200, 200, 200, 200, 429, 429, 429]);
+  assert.match(all.find((r) => r.status === 429).body.error, /mañana/);
+  assert.equal(env.mails.length, 5);
+  assert.equal((await tell(env, "Hola", beto)).status, 200); // another house still can
+  env.db.prepare("UPDATE login_counts SET n = 19 WHERE key = 'feedback:all'").run();
+  assert.deepEqual([(await tell(env, "Hola", beto)).status, (await tell(env, "Hola", beto)).status], [200, 429]);
+  assert.deepEqual(counts(env), { "feedback:2": 5, "feedback:3": 2, "feedback:all": 20 }); // what is refused takes no place
+  const midnight = (Math.floor(NOW / 864e5) + 1) * 864e5;
+  t.mock.timers.setTime(midnight - 1);
+  assert.equal((await tell(env, "Hola", ana)).status, 429);
+  t.mock.timers.setTime(midnight);
+  assert.equal((await tell(env, "Hola", ana)).status, 200);
+  assert.deepEqual([counts(env)["feedback:2"], counts(env)["feedback:all"]], [1, 1]);
+});
+
+test("feedback: one that could not be sent says so, uses no place, and what it said is neither stored nor logged", async (t) => {
+  clock(t);
+  const logged = [];
+  for (const k of ["log", "error", "warn", "info"]) t.mock.method(console, k, (...a) => logged.push(a.join(" ")));
+  const env = fakeEnv(), ana = await signIn(env, ANA), { EMAIL } = env;
+  assert.equal((await tell(env, "secreto uno", ana)).status, 200);
+  env.EMAIL = { send: async (m) => { throw Object.assign(new Error(m.text + m.replyTo), { code: "E_DAILY_LIMIT_EXCEEDED" }); } };
+  for (let i = 0; i < 6; i++) assert.equal((await tell(env, "secreto dos", ana)).status, 502);
+  delete env.EMAIL;
+  const res = await tell(env, "secreto tres", ana);
+  assert.equal(res.status, 502);
+  assert.match(res.body.error, /No pudimos enviar/);
+  assert.deepEqual(counts(env), { "feedback:2": 1, "feedback:all": 1 });
+  const tables = env.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => env.db.prepare(`SELECT * FROM ${r.name}`).all());
+  assert.ok(logged.join().includes("E_DAILY_LIMIT_EXCEEDED"));
+  assert.doesNotMatch(logged.join("\n") + JSON.stringify(tables), /secreto/);
+  assert.ok(!logged.join("\n").includes(ANA));
+  env.EMAIL = EMAIL;
+  assert.equal((await tell(env, "ahora sí", ana)).status, 200);
+});

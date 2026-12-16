@@ -89,6 +89,32 @@ async function mailCode(env, email, code) {
   });
 }
 
+// What people think of Hornero, mailed to its own inbox and kept nowhere. The counts are per UTC day: accounts are free, and
+// a flood would use up the mail that the sign-in codes need.
+const FEEDBACK_MAX = 5, FEEDBACK_ALL_MAX = 20, DAY_MS = 864e5;
+export const feedbackKey = (house) => `feedback:${house}`;
+const FEEDBACK_ALL = feedbackKey("all");
+// null, or why it was not sent: "busy" or "failed".
+export async function sendFeedback(env, house, email, text) {
+  if (!env.EMAIL) return "failed";
+  const now = Date.now(), ends = (Math.floor(now / DAY_MS) + 1) * DAY_MS, mine = feedbackKey(house);
+  // Both counts in one statement: either both go up or, with one of them full, neither does.
+  const counted = await env.DB.prepare(
+    `INSERT INTO login_counts (key, n, resets_at) SELECT column1, 1, ? FROM (VALUES (?), (?))
+     WHERE NOT EXISTS (SELECT 1 FROM login_counts WHERE resets_at > ? AND ((key = ? AND n >= ?) OR (key = ? AND n >= ?)))
+     ON CONFLICT (key) DO UPDATE SET n = CASE WHEN resets_at <= ? THEN 1 ELSE n + 1 END, resets_at = excluded.resets_at RETURNING n`
+  ).bind(ends, mine, FEEDBACK_ALL, now, mine, FEEDBACK_MAX, FEEDBACK_ALL, FEEDBACK_ALL_MAX, now).first();
+  if (!counted) return "busy";
+  try {
+    await env.EMAIL.send({ from: MAIL_FROM, to: MAIL_FROM.email, subject: "Opinión sobre Hornero", text: `${text}\n\n(Cuenta ${house})`, ...(email && { replyTo: email }) });
+    return null;
+  } catch (err) {
+    console.error("feedback mail error", err?.code); // the message can quote what they wrote
+    await env.DB.prepare("UPDATE login_counts SET n = n - 1 WHERE key IN (?, ?) AND n > 0 AND resets_at = ?").bind(mine, FEEDBACK_ALL, ends).run();
+    return "failed";
+  }
+}
+
 // "sent", "busy" or "failed". It never looks whether the address has an account, so neither the answer nor its time tells.
 // Without the binding or the secret nobody can sign in or up; the household's code does not pass through here.
 export async function sendCode(env, email, ip) {

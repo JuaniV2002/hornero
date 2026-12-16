@@ -6,6 +6,7 @@
    POST /api/login/verify {email, code} -> 200 {} and the session cookie (HttpOnly); 400 (wrong or expired) or 429 with {error}.
    POST /api/logout                    -> 200 {}.
    POST /api/account/delete {}         -> 200 {} and the session cookie dropped: the account and all it had are gone. 4xx or 5xx with {error} and nothing is.
+   POST /api/feedback {text}           -> 200 {}: mailed to Hornero, kept nowhere. 400, 429 (5 a day) or 502 with {error}.
    GET  /api/me                        -> {email | null, house, recipes_left}; {email: null, house: null} when signed out. Never asked for by a phone with a house code.
                                           recipes_left: the recipes an account has left; null for the household.
    POST /api/suggest {dish, quantity, fresh?, id?} -> the plan at top level plus {id, favorite, note, recipe, recipe_src}:
@@ -1303,7 +1304,6 @@ function arrive(email) {
 function paintAcct() {
   $('out').hidden = $('acct-del-box').hidden = $('legal').hidden = !who;
   $('out-mail').textContent = who || '';
-  $('more-open').hidden = !who && standalone(); // the household's Más only has Instalar
   $('acct').hidden = !who || left == null;
   $('acct-left').textContent = left == null ? '' : leftText();
 }
@@ -1544,7 +1544,28 @@ async function signedOff(flash) {
   if (DEMO_ANY) return location.assign('/'); // a visitor goes back to the landing; a reload would open the same demo
   forget(flash);
 }
-$('more-open').addEventListener('click', () => { from = 'book'; show('more'); });
+const openMore = () => { from = 'book'; show('more'); };
+$('more-open').addEventListener('click', openMore);
+if (DEMO) for (const a of $('legal').children) a.search = location.search; // so their Volver comes back to the demo
+function fbOpen(open) {
+  $('fb-form').hidden = !open;
+  $('fb-open').setAttribute('aria-expanded', open);
+}
+$('fb-open').addEventListener('click', () => { fbOpen($('fb-form').hidden); if (!$('fb-form').hidden) $('fb-text').focus(); });
+$('fb-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!$('fb-text').value.trim()) return $('fb-text').focus();
+  try {
+    await busy($('fb-send'), 'Enviando…', () => api('/api/feedback', { text: $('fb-text').value }));
+    $('fb-text').value = '';
+    fbOpen(false);
+    $('fb-open').focus(); // the field that had it is now hidden
+    toast('Gracias por tu opinión');
+  } catch (err) {
+    // the form stays open so what they wrote is not lost
+    if (!(err instanceof AuthError)) toast(err.message);
+  }
+});
 $('acct-del').addEventListener('click', async () => {
   if (!confirm('¿Borrar la cuenta de ' + who + '? Se borran tu Cuaderno con todas sus recetas, la Memoria de la cocina y las recetas que te quedan por usar, aunque las hayas pagado. No se puede deshacer.')) return;
   $('acct-del').disabled = $('out').disabled = true;
@@ -2245,7 +2266,7 @@ async function demoApi(path, body, method) {
     if (path === '/api/pack/check') { if (demo.paid) { demo.paid = false; demo.left += 50; } return { recipes_left: demo.left }; }
     return {};
   }
-  if (path === '/api/account/delete') return {};
+  if (path === '/api/account/delete' || path === '/api/feedback') return {};
   if (path.startsWith('/api/cook')) return demoCook(path, body, method);
   if (path === '/api/push')return { key: 'demo', hour: demo.hour ?? 9 };
   if (path.startsWith('/api/push/')) { // the subscription is pretend: no service worker in the demo
@@ -2518,11 +2539,15 @@ $('land-go').addEventListener('click', () => { gate('mail'); firstInstall(); });
 $('demo').hidden = !DEMO;
 let flash = ''; // why the last page reloaded to the gate
 try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLASH); } catch {}
+// Back from a legal page opened in Más.
+const mas = location.hash === '#mas';
+if (mas) history.replaceState(null, '', location.pathname + location.search);
 if (pago) showPago();
 else if (localStorage.getItem(KEY) || who) {
   if (!DEMO) try { rows = JSON.parse(localStorage.getItem(CACHE)).map(toRow).filter(Boolean); } catch { rows = null; }
   if (!DEMO) try { today = JSON.parse(localStorage.getItem(TODAY)); } catch { today = null; }
   comeIn();
+  if (mas) openMore();
   // The session is a cookie this page cannot read: if it is now another account's, what is on screen is not theirs.
   // Phones with the house code never ask: they open as always, whatever /api/me does.
   if (!localStorage.getItem(KEY)) whoAmI().then((me) => {
@@ -2543,6 +2568,7 @@ else if (localStorage.getItem(KEY) || who) {
     arrive(me.email);
     setLeft(me.recipes_left);
     comeIn();
+    if (mas) openMore();
   });
 }
 // Back from the background (or the back/forward cache): the slot and the day may have turned while the app slept.

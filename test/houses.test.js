@@ -1209,7 +1209,7 @@ test("oven: the page knows every word of a plan for any oven", () => {
 
 // ---- deleting the account ----
 
-const TABLES = ["houses", "payments", "users", "sessions", "login_codes", "history", "push_subs", "house_daily", "house_settings", "house_memory"];
+const TABLES = ["houses", "payments", "users", "sessions", "login_codes", "history", "push_subs", "house_daily", "house_settings", "house_memory", "login_counts"];
 // Deletes as a phone that already has its cookie: `as` would sign the user up again.
 const leave = async (env, headers, method = "POST") => {
   const res = await handle(new Request("http://x/api/account/delete", { method, headers: { Origin: "http://x", ...headers } }), env);
@@ -1233,6 +1233,7 @@ async function accounts(t) {
     env.db.prepare("INSERT INTO house_settings (house_id, name, value) VALUES (?, 'daily_hour', '7')").run(h);
     assert.equal((await call("PUT", "/api/memory", { lines: ["Sin sal"], base: [] })).status, 200);
     env.db.prepare("INSERT INTO login_codes (email, code_hash, expires_at) VALUES (?, 'h', ?)").run(`casa${h}@x.com`, NOON + 1e6);
+    assert.equal((await call("POST", "/api/feedback", { text: "Anda bien" })).status, 200);
   }
   env.db.exec("INSERT INTO users (id, email, house_id) VALUES (20, 'otra@x.com', 2)");
   env.db.exec("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('otra', 20, 9e15)");
@@ -1241,7 +1242,7 @@ async function accounts(t) {
   assert.deepEqual(await s.paid(), OK);
   env.db.exec("INSERT INTO payments (id, house_id, recipes) VALUES ('ORD3', 3, 50)");
   const users = "SELECT id FROM users WHERE house_id = ?", emails = "SELECT email FROM users WHERE house_id = ?";
-  const where = { houses: "id = ?", sessions: `user_id IN (${users})`, login_codes: `email IN (${emails})` };
+  const where = { houses: "id = ?", sessions: `user_id IN (${users})`, login_codes: `email IN (${emails})`, login_counts: "key = 'feedback:' || CAST(? AS INTEGER)" };
   const rowsOf = (h) => Object.fromEntries(TABLES.map((n) => [n, env.db.prepare(`SELECT * FROM ${n} WHERE ${where[n] ?? "house_id = ?"}`).all(h).map((r) => ({ ...r }))]));
   const all = () => json([TABLES.map((n) => env.db.prepare(`SELECT * FROM ${n}`).all()), Object.entries(env.cooks).map(([k, c]) => [k, [...c.ctx.storage.data], c.ctx.storage.alarm])]);
   const timer = (h) => env.cooks[`house:${h}`].ctx.storage;
@@ -1251,7 +1252,7 @@ async function accounts(t) {
 test("account: deleting it empties the house, keeps its payment and touches no other", async (t) => {
   const { env, mp, paid, has, rowsOf, timer } = await accounts(t);
   // A table added later must be looked at here: emptied by deleteAccount, or known to hold nothing of an account.
-  const known = [...TABLES, "login_counts", "daily", "settings", "memory"].sort();
+  const known = [...TABLES, "daily", "settings", "memory"].sort();
   assert.deepEqual(env.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => r.name), known);
   for (const h of [2, 3]) for (const [name, list] of Object.entries(rowsOf(h))) assert.ok(list.length, `${name} ${h}`);
   assert.ok(timer(2).alarm && timer(2).data.size);
@@ -1279,7 +1280,7 @@ test("account: deleting it empties the house, keeps its payment and touches no o
 
   const post = (path, body) => handle(new Request(`http://x${path}`, { method: "POST", headers: { Origin: "http://x" }, body: json(body) }), env);
   assert.equal((await post("/api/login", { email: "casa2@x.com" })).status, 200);
-  assert.equal((await post("/api/login/verify", { email: "casa2@x.com", code: env.mails[0].subject.match(/\d{6}/)[0] })).status, 200);
+  assert.equal((await post("/api/login/verify", { email: "casa2@x.com", code: env.mails.at(-1).subject.match(/\d{6}/)[0] })).status, 200);
   assert.equal(env.db.prepare("SELECT house_id FROM users WHERE email = 'casa2@x.com'").get().house_id, 4);
 });
 

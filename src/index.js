@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { pushAll, vapidJwk, publicKey, unb64u } from "./push.js";
 import { ACTIONS } from "./cook.js";
-import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, network, NO_COOKIE, tokenOf } from "./login.js";
+import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, network, NO_COOKIE, tokenOf, sendFeedback, feedbackKey } from "./login.js";
 import { buyPack, paidId, payerOf, settlePayment, settleHouse } from "./pay.js";
 import { isStove, ovenOf, TIME_MAX, cleanPlan, stepReminders, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, MEMORY_PROMPT, MEMORY_SCHEMA, IDEAS_SCHEMA } from "./oven.js";
 
@@ -1277,10 +1277,23 @@ async function deleteAccount(env, house, email) {
     run("DELETE FROM house_daily WHERE house_id = ?"),
     run("DELETE FROM house_settings WHERE house_id = ?"),
     run("DELETE FROM house_memory WHERE house_id = ?"),
+    env.DB.prepare("DELETE FROM login_counts WHERE key = ?").bind(feedbackKey(house)),
     // Without recipes, one the model is still writing can't be charged, so it is not stored either (suggest).
     run("UPDATE houses SET recipes_left = 0 WHERE id = ?"),
   ]);
   return withCookie(json({}), NO_COOKIE);
+}
+
+const FEEDBACK_LEN = 2000;
+async function feedback(request, env, house, email) {
+  const body = await readBody(request, 20_000);
+  if (body instanceof Response) return body;
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  if (!text) return fail(400, "Escribí algo antes de enviar.");
+  if (text.length > FEEDBACK_LEN) return fail(400, `Es muy largo: hasta ${FEEDBACK_LEN} caracteres.`);
+  const failed = await sendFeedback(env, house, email, text);
+  if (failed === "busy") return fail(429, "Por hoy no podemos recibir más opiniones. Probá de nuevo mañana.");
+  return failed ? fail(502, "No pudimos enviar tu opinión. Probá de nuevo en un rato.") : json({});
 }
 
 export async function handle(request, env, makeClient = makeAnthropic, ctx) {
@@ -1315,6 +1328,7 @@ async function route(request, env, pathname, { house, email }, makeClient, ctx) 
   if (pathname === "/api/me" && method === "GET") return json({ email, house, recipes_left: email && (await recipesLeft(env, house)) }); // the household's code reads no table
   if ((pathname === "/api/pack" || pathname === "/api/pack/check") && method === "POST") return await pack(request, env, house, email, pathname === "/api/pack/check");
   if (pathname === "/api/account/delete" && method === "POST") return await deleteAccount(env, house, email);
+  if (pathname === "/api/feedback" && method === "POST") return (await allowed(env.MODEL_LIMIT, `feedback:${house}`)) ? await feedback(request, env, house, email) : fail(429, TOO_MANY);
   const model =
     method === "POST" && (pathname === "/api/suggest" || pathname === "/api/ideas" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
   if (model && !(await allowed(env.MODEL_LIMIT, `model:${house}`))) return fail(429, TOO_MANY); // one key per house: its phones share one allowance

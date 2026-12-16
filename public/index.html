@@ -489,10 +489,13 @@ li:last-child>.row{border-bottom:0}
 .opt:has(:disabled){opacity:.6}
 /* Más: the rows of a card are its buttons. Borrar la cuenta has a card to itself, away from the others and from the tab bar */
 #v-more .opts{padding:0;overflow:hidden}
+#v-more .opt{min-height:64px} /* a row without a <small> is as tall as the rest */
 :where(#v-more) button.opt{width:100%;padding:8px 14px;border:0;background:none;color:inherit;font:inherit;font-weight:700;text-align:left;outline-offset:-3px}
 #v-more .opt:active{background:rgba(var(--shade),.07)}
 #v-more .opt:disabled{opacity:.6}
 #v-more .opt[hidden]+.opt{border-top:0}
+#fb-form{padding:4px 14px 14px}
+#fb-form+.opt{border-top:1px solid #DDD2B4}
 #acct-del-box{margin-top:28px}
 #acct-del{color:#8E1B12}
 #v-more .links{margin-top:14px}
@@ -879,12 +882,18 @@ li:last-child>.row{border-bottom:0}
     <h1 class="title" tabindex="-1">Más</h1>
     <div class="ficha opts">
       <button class="opt" type="button" id="ins-open" hidden>Instalar Hornero</button>
+      <button class="opt" type="button" id="fb-open" aria-expanded="false" aria-controls="fb-form"><span>Dejanos tu opinión<small>Qué te gusta, qué falta o qué anda mal.</small></span></button>
+      <form class="form" id="fb-form" hidden novalidate>
+        <label class="lbl" for="fb-text">Tu opinión</label>
+        <textarea class="field" id="fb-text" rows="4" maxlength="2000"></textarea>
+        <button class="btn btn-main btn-wide" id="fb-send">Enviar</button>
+      </form>
       <button class="opt" type="button" id="out" hidden><span>Cerrar sesión<small id="out-mail"></small></span></button>
     </div>
     <div class="ficha opts" id="acct-del-box" hidden>
       <button class="opt" type="button" id="acct-del"><span>Borrar la cuenta<small>Se borra todo. No se puede deshacer.</small></span></button>
     </div>
-    <div class="links" id="legal" hidden><a href="/terminos">Términos</a> <a href="/privacidad">Privacidad</a> <a href="/arrepentimiento">BOTÓN DE ARREPENTIMIENTO</a></div>
+    <div class="links" id="legal" hidden><a href="/terminos#mas">Términos</a> <a href="/privacidad#mas">Privacidad</a> <a href="/arrepentimiento#mas">BOTÓN DE ARREPENTIMIENTO</a></div>
   </section>
 </main>
 
