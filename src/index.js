@@ -377,11 +377,13 @@ async function addRecipe(request, env, house, makeClient) {
   if (out instanceof Response) return out;
   const plan = cleanPlan(out, oven);
   if (!plan) return fail(502, err);
+  // Nothing is stored if the account was deleted while the model answered.
   const row = await env.DB.prepare(
-    "INSERT INTO history (house_id, dish, quantity, plan, dish_key, quantity_key, favorite, recipe, recipe_src) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'mine') RETURNING *"
+    "INSERT INTO history (house_id, dish, quantity, plan, dish_key, quantity_key, favorite, recipe, recipe_src) SELECT id, ?, ?, ?, ?, ?, 1, ?, 'mine' FROM houses WHERE id = ? AND (personal = 1 OR EXISTS (SELECT 1 FROM users WHERE house_id = houses.id)) RETURNING *"
   )
-    .bind(house, dish, recipe.servings, JSON.stringify(plan), key(dish), key(recipe.servings), JSON.stringify(recipe))
+    .bind(dish, recipe.servings, JSON.stringify(plan), key(dish), key(recipe.servings), JSON.stringify(recipe), house)
     .first();
+  if (!row) return fail(401, "Entrá con tu email.");
   return json(toRow(row));
 }
 
@@ -949,13 +951,14 @@ export async function remember(env, makeClient = makeAnthropic) {
   return wrote;
 }
 
-// The daily job (wrangler.jsonc triggers.crons): each personal house's idea, then the shared one if any house gets it.
+// The daily job (wrangler.jsonc triggers.crons): each personal house's idea, then the shared one if any account gets it
+// (a deleted account leaves its house row behind, with no user).
 // A second run, or a day a phone already made, does nothing. No model limit here.
 export async function cron(scheduledTime, env, makeClient = makeAnthropic) {
   // dayOf 6 h later is the Argentine calendar date: from 00:00 to 05:59 ART the day about to open, after 06:00 the open one.
   const day = dayOf(scheduledTime + 6 * 3600e3);
   try {
-    const { results } = await env.DB.prepare("SELECT DISTINCT CASE WHEN personal = 1 THEN id ELSE ? END AS owner FROM houses ORDER BY owner = ?, owner").bind(SHARED, SHARED).all();
+    const { results } = await env.DB.prepare("SELECT DISTINCT CASE WHEN personal = 1 THEN id ELSE ? END AS owner FROM houses WHERE personal = 1 OR id IN (SELECT house_id FROM users) ORDER BY owner = ?, owner").bind(SHARED, SHARED).all();
     await eachOf(results, async ({ owner }) => {
       if (await readDay(env, owner, owner, day)) return;
       // No phone waits on it: room for a long answer, and the only daily run that searches the web for the recipe
@@ -1240,8 +1243,9 @@ async function pack(request, env, house, email, check) {
   if (body instanceof Response) return body;
   const payer = payerOf(body);
   if (!payer) return fail(400, "Revisá tu nombre, tu apellido y tu DNI.");
-  const { created_at } = await env.DB.prepare("SELECT created_at FROM users WHERE email = ?").bind(email).first();
-  const url = await buyPack(env, house, { ...payer, email }, created_at);
+  const user = await env.DB.prepare("SELECT created_at FROM users WHERE email = ?").bind(email).first();
+  if (!user) return fail(401, "Entrá con tu email."); // deleted meanwhile
+  const url = await buyPack(env, house, { ...payer, email }, user.created_at);
   return url ? json({ url }) : fail(502, PAY_ERR);
 }
 
@@ -1254,6 +1258,29 @@ async function packPaid(request, env) {
   // All of them together too: anyone can send these, from many networks, and each one is a question to Mercado Pago.
   if (!(await allowed(env.GATE_LIMIT, "pack:paid"))) return fail(429, TOO_MANY);
   return json({}, (await settlePayment(env, id)) ? 200 : 502);
+}
+
+// POST /api/account/delete. The house and its payments stay: a refund that comes later needs both, and neither says whose it was.
+// The timer goes first: if that fails nothing else is gone, and the person can try again.
+// shortcut: a write of the same account already past its session check can land after this (a push subscription, the idea
+// saved, the memory, a cooking started); check for the user in those writes if leftovers ever show up.
+async function deleteAccount(env, house, email) {
+  if (!email || (await recipesLeft(env, house)) === null) return fail(403, "Esta casa no se puede borrar.");
+  await cookStub(env, house).wipe();
+  const run = (sql) => env.DB.prepare(sql).bind(house);
+  await env.DB.batch([
+    run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE house_id = ?)"),
+    run("DELETE FROM login_codes WHERE email IN (SELECT email FROM users WHERE house_id = ?)"),
+    run("DELETE FROM users WHERE house_id = ?"),
+    run("DELETE FROM history WHERE house_id = ?"),
+    run("DELETE FROM push_subs WHERE house_id = ?"),
+    run("DELETE FROM house_daily WHERE house_id = ?"),
+    run("DELETE FROM house_settings WHERE house_id = ?"),
+    run("DELETE FROM house_memory WHERE house_id = ?"),
+    // Without recipes, one the model is still writing can't be charged, so it is not stored either (suggest).
+    run("UPDATE houses SET recipes_left = 0 WHERE id = ?"),
+  ]);
+  return withCookie(json({}), NO_COOKIE);
 }
 
 export async function handle(request, env, makeClient = makeAnthropic, ctx) {
@@ -1271,7 +1298,8 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
     if (who instanceof Response && who.status === 401 && pathname === "/api/me" && request.method === "GET" && !request.headers.get("X-Hornero-Code")) return json({ email: null, house: null });
     if (who instanceof Response) return who;
     const res = await route(request, env, pathname, who, makeClient, ctx);
-    return who.cookie ? withCookie(res, who.cookie) : res;
+    // The renewed cookie must not undo the one that signs a deleted account out.
+    return who.cookie && !res.headers.has("Set-Cookie") ? withCookie(res, who.cookie) : res;
   } catch (err) {
     console.error("unhandled", err?.name); // the message can quote request data
     return fail(500, "Algo falló. Probá de nuevo.");
@@ -1282,6 +1310,7 @@ async function route(request, env, pathname, { house, email }, makeClient, ctx) 
   const { method } = request;
   if (pathname === "/api/me" && method === "GET") return json({ email, house, recipes_left: email && (await recipesLeft(env, house)) }); // the household's code reads no table
   if ((pathname === "/api/pack" || pathname === "/api/pack/check") && method === "POST") return await pack(request, env, house, email, pathname === "/api/pack/check");
+  if (pathname === "/api/account/delete" && method === "POST") return await deleteAccount(env, house, email);
   const model =
     method === "POST" && (pathname === "/api/suggest" || pathname === "/api/ideas" || pathname === "/api/recipe/read" || pathname === "/api/history" || /^\/api\/history\/\d{1,15}\/recipe$/.test(pathname));
   if (model && !(await allowed(env.MODEL_LIMIT, `model:${house}`))) return fail(429, TOO_MANY); // one key per house: its phones share one allowance

@@ -210,6 +210,11 @@ export const withCooking = (Base) =>
       await this.save({ ...c, plan_id: null });
     }
 
+    // The account was deleted. The alarm goes too (compatibility date past 2026-02-24).
+    async wipe() {
+      await this.ctx.storage.deleteAll();
+    }
+
     async alarm() {
       const old = await this.ctx.storage.get("cook");
       if (!old) return;

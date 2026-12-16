@@ -5,6 +5,7 @@
    POST /api/login {email}             -> 200 {} for any valid email; 400, 429 or 502 with {error}.
    POST /api/login/verify {email, code} -> 200 {} and the session cookie (HttpOnly); 400 (wrong or expired) or 429 with {error}.
    POST /api/logout                    -> 200 {}.
+   POST /api/account/delete {}         -> 200 {} and the session cookie dropped: the account and all it had are gone. 4xx or 5xx with {error} and nothing is.
    GET  /api/me                        -> {email | null, house, recipes_left}; {email: null, house: null} when signed out. Never asked for by a phone with a house code.
                                           recipes_left: the recipes an account has left; null for the household.
    POST /api/suggest {dish, quantity, fresh?, id?} -> the plan at top level plus {id, favorite, note, recipe, recipe_src}:
@@ -88,7 +89,7 @@ const KEY = 'hornero_code';
 const CACHE = 'hornero_history'; // last history, so the notebook paints before the network answers
 const TODAY = 'hornero_today'; // last day of ideas, painted at once while it is still that day
 const WHO = 'hornero_email';   // the email signed in on this phone; phones with the house code have none
-const FLASH = 'hornero_flash'; // why the page reloaded to the gate ('house' | 'mail'), read once
+const FLASH = 'hornero_flash'; // why the page reloaded to the gate ('house' | 'mail' | 'gone': the account was deleted), read once
 const PACK = 'hornero_pack';   // {at, left}: they went to Mercado Pago to pay a pack, and the answer is still to come
 const DEMO = new URLSearchParams(location.search).has('demo');
 const DEMO_ANY = DEMO && new URLSearchParams(location.search).has('recetas'); // the demo of an account: plans for any oven
@@ -219,9 +220,9 @@ function show(view, back) {
   endPeel();
   if (view === 'plan' && !$('v-book').hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) peel();
   $('v-book').classList.toggle('fade', view === 'book' && !!back);
-  for (const v of ['land', 'gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem']) $('v-' + v).hidden = v !== view;
+  for (const v of ['land', 'gate', 'home', 'plan', 'book', 'rnew', 'redit', 'today', 'cook', 'mem', 'more']) $('v-' + v).hidden = v !== view;
   $('tabs').hidden = $('bell').hidden = view === 'gate' || view === 'land';
-  const form = view === 'rnew' || view === 'redit' || view === 'mem';
+  const form = view === 'rnew' || view === 'redit' || view === 'mem' || view === 'more';
   $('back').hidden = view !== 'plan' && view !== 'today' && view !== 'cook' && !form;
   $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : from === 'book' ? 'Cuaderno' : 'Cocinar';
   const tab = view === 'cook' ? lit && lit.dataset.go : view === 'plan' || form ? from : view === 'today' ? 'home' : view;
@@ -1297,8 +1298,9 @@ function arrive(email) {
   if (!email) localStorage.removeItem(WHO); else { localStorage.removeItem(KEY); try { localStorage.setItem(WHO, email); } catch {} }
 }
 function paintAcct() {
-  $('out').hidden = $('legal').hidden = !who;
+  $('out').hidden = $('acct-del-box').hidden = $('legal').hidden = !who;
   $('out-mail').textContent = who || '';
+  $('more-open').hidden = !who && standalone(); // the household's Más only has Instalar
   $('acct').hidden = !who || left == null;
   $('acct-left').textContent = left == null ? '' : leftText();
 }
@@ -1531,9 +1533,27 @@ $('out').addEventListener('click', async () => {
     checkPush().catch(() => {});
     return toast(err.net ? 'No hay conexión: la sesión sigue abierta. Probá de nuevo.' : err.message);
   }
+  signedOff();
+});
+// The server said the session is over, by logout or with the account deleted: the avisos stop here and nothing of it stays on this phone.
+async function signedOff(flash) {
   if (avSub) await avSub.unsubscribe().catch(() => {});
   if (DEMO_ANY) return location.assign('/'); // a visitor goes back to the landing; a reload would open the same demo
-  forget();
+  forget(flash);
+}
+$('more-open').addEventListener('click', () => { from = 'book'; show('more'); });
+$('acct-del').addEventListener('click', async () => {
+  if (!confirm('¿Borrar la cuenta de ' + who + '? Se borran tu Cuaderno con todas sus recetas, la Memoria de la cocina y las recetas que te quedan por usar, aunque las hayas pagado. No se puede deshacer.')) return;
+  $('acct-del').disabled = $('out').disabled = true;
+  try {
+    // Nothing is taken from this phone before the answer: the server drops the account's subscriptions with it.
+    await api('/api/account/delete', {});
+  } catch (err) {
+    if (err instanceof AuthError) return; // already out: api() is reloading to the gate
+    $('acct-del').disabled = $('out').disabled = false;
+    return toast(err.message); // no connection and the server each have their own words; an answer lost on the way is found out on the next try
+  }
+  signedOff('gone');
 });
 // The account changed in another tab: this one starts over instead of mixing two accounts.
 addEventListener('storage', (e) => { if ((e.key === WHO || e.key === KEY) && $('v-gate').hidden) location.reload(); });
@@ -1726,7 +1746,7 @@ function paintLive() {
 }
 
 function openCook() {
-  if ($('v-cook').hidden) cookBack = ['home', 'plan', 'book', 'today', 'rnew', 'redit'].find((v) => !$('v-' + v).hidden) || 'home';
+  if ($('v-cook').hidden) cookBack = ['home', 'plan', 'book', 'today', 'rnew', 'redit', 'more'].find((v) => !$('v-' + v).hidden) || 'home';
   show('cook');
   paintCook();
 }
@@ -2221,6 +2241,7 @@ async function demoApi(path, body, method) {
     if (path === '/api/pack/check') { if (demo.paid) { demo.paid = false; demo.left += 50; } return { recipes_left: demo.left }; }
     return {};
   }
+  if (path === '/api/account/delete') return {};
   if (path.startsWith('/api/cook')) return demoCook(path, body, method);
   if (path === '/api/push')return { key: 'demo', hour: demo.hour ?? 9 };
   if (path.startsWith('/api/push/')) { // the subscription is pretend: no service worker in the demo
@@ -2505,15 +2526,16 @@ else if (localStorage.getItem(KEY) || who) {
   });
 } else {
   if (LAND) show('land');
-  else gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash ? 'Se cerró la sesión. Entrá de nuevo.' : '');
+  else gate(flash === 'house' ? 'house' : 'mail', flash === 'house' ? 'Ese código no es. Probá de nuevo.' : flash === 'mail' ? 'Se cerró la sesión. Entrá de nuevo.' : '');
+  if (flash === 'gone') toast('Tu cuenta se borró.');
   // The session ended by itself: the avisos of that account stop on this phone too. Never for a house code, whose phones keep theirs.
-  if (flash === 'mail') swReg.then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => sub && sub.unsubscribe()).catch(() => {});
+  if (flash === 'mail' || flash === 'gone') swReg.then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => sub && sub.unsubscribe()).catch(() => {});
   // A plain visit in a browser gets the landing. A push, an ended session and the installed app go to the gate.
   if (!LAND && !flash) firstInstall();
   // Still signed in (the cookie outlived what this phone kept): straight in, unless they already started typing.
   whoAmI().then((me) => {
     if (!me || !me.email || !signedOut() || $('email').value || ($('v-land').hidden && document.querySelector('#v-gate [data-step="mail"]').hidden)) return;
-    $('install').close(); // already in: the steps stay in Cuaderno
+    $('install').close(); // already in: the steps stay in Más
     arrive(me.email);
     setLeft(me.recipes_left);
     comeIn();

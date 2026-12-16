@@ -107,6 +107,7 @@ function cookObject(Cook, env) {
     delete: async (k) => data.delete(k),
     setAlarm: async (t) => { storage.alarm = t; },
     deleteAlarm: async () => { storage.alarm = null; },
+    deleteAll: async () => { data.clear(); storage.alarm = null; },
   };
   return new Cook({ storage }, env);
 }
@@ -362,6 +363,9 @@ test("daily: personal houses get their own idea, the rest share one a day, made 
   assert.deepEqual(owners(), [1]);
   env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0), (3, 0)");
   await cron(Date.now(), env, ai.make);
+  assert.deepEqual(owners(), [1]); // rows with no user, as deleted accounts leave: nobody to make it for
+  for (const h of [2, 3]) signedIn(env, h);
+  await cron(Date.now(), env, ai.make);
   await cron(Date.now(), env, ai.make);
   assert.deepEqual(owners(), [0, 1]);
   t.mock.timers.setTime(NOON);
@@ -377,6 +381,7 @@ test("daily: the household's idea failing does not stop the shared one, and the 
   clock(t, Date.parse("2026-12-10T08:00:00Z"));
   const env = await fakeEnv();
   env.db.exec("INSERT INTO houses (id, personal) VALUES (2, 0)");
+  signedIn(env, 2);
   let n = 0; // the first house's call, and the one without web search
   const make = () => ({ beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: n++ < 2 ? "{}" : json(dayData("Fainá", null, anyPlan)) }] }) } } });
   await assert.rejects(cron(Date.now(), env, make), /daily failed/);
@@ -1200,4 +1205,135 @@ test("oven: the page knows every word of a plan for any oven", () => {
   const page = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const of = (name) => new Function(`return ${page.match(new RegExp(`^const ${name} = (\\{.*?\\});`, "ms"))[1]}`)();
   for (const [name, words] of [["PROGRAMS", GENERAL.programs], ["LEVELS", GENERAL.positions], ["ACC", GENERAL.accessories]]) for (const w of words) assert.ok(Object.hasOwn(of(name), w), `${name} ${w}`);
+});
+
+// ---- deleting the account ----
+
+const TABLES = ["houses", "payments", "users", "sessions", "login_codes", "history", "push_subs", "house_daily", "house_settings", "house_memory"];
+// Deletes as a phone that already has its cookie: `as` would sign the user up again.
+const leave = async (env, headers, method = "POST") => {
+  const res = await handle(new Request("http://x/api/account/delete", { method, headers: { Origin: "http://x", ...headers } }), env);
+  return { status: res.status, body: await res.json(), cookies: res.headers.getSetCookie() };
+};
+const cookieOf = (house) => ({ Cookie: `__Host-hornero=${String(house).padStart(43, "0")}` });
+
+// Accounts 2 (two users, a payment) and 3, each with rows in every table and a cooking under way; and the household, cooking too.
+async function accounts(t) {
+  clock(t);
+  const s = await shop(t, PAID);
+  const { env } = s;
+  Object.assign(env, { LOGIN_SECRET: "test-secret", mails: [], EMAIL: { send: async (m) => void env.mails.push(m) } });
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (3, 0)");
+  for (const h of [2, 3]) {
+    const call = as(env, h);
+    assert.equal((await call("POST", "/api/push/sub", await phone(`https://web.push.apple.com/d${h}`))).status, 200);
+    const { body } = await call(...OWN, model(anyPlan("Mía")).make);
+    assert.equal((await call("POST", "/api/cook", { id: body.id })).status, 200);
+    env.db.prepare("INSERT INTO house_daily (house_id, day, data, row_id, claimed_at) VALUES (?, ?, NULL, ?, 0)").run(h, DAY, body.id);
+    env.db.prepare("INSERT INTO house_settings (house_id, name, value) VALUES (?, 'daily_hour', '7')").run(h);
+    assert.equal((await call("PUT", "/api/memory", { lines: ["Sin sal"], base: [] })).status, 200);
+    env.db.prepare("INSERT INTO login_codes (email, code_hash, expires_at) VALUES (?, 'h', ?)").run(`casa${h}@x.com`, NOON + 1e6);
+  }
+  env.db.exec("INSERT INTO users (id, email, house_id) VALUES (20, 'otra@x.com', 2)");
+  env.db.exec("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('otra', 20, 9e15)");
+  env.db.exec("INSERT INTO login_codes (email, code_hash, expires_at) VALUES ('otra@x.com', 'h', 9e15)");
+  assert.equal((await s.a("POST", "/api/cook", { id: 1 })).status, 200);
+  assert.deepEqual(await s.paid(), OK);
+  env.db.exec("INSERT INTO payments (id, house_id, recipes) VALUES ('ORD3', 3, 50)");
+  const users = "SELECT id FROM users WHERE house_id = ?", emails = "SELECT email FROM users WHERE house_id = ?";
+  const where = { houses: "id = ?", sessions: `user_id IN (${users})`, login_codes: `email IN (${emails})` };
+  const rowsOf = (h) => Object.fromEntries(TABLES.map((n) => [n, env.db.prepare(`SELECT * FROM ${n} WHERE ${where[n] ?? "house_id = ?"}`).all(h).map((r) => ({ ...r }))]));
+  const all = () => json([TABLES.map((n) => env.db.prepare(`SELECT * FROM ${n}`).all()), Object.entries(env.cooks).map(([k, c]) => [k, [...c.ctx.storage.data], c.ctx.storage.alarm])]);
+  const timer = (h) => env.cooks[`house:${h}`].ctx.storage;
+  return { ...s, rowsOf, all, timer };
+}
+
+test("account: deleting it empties the house, keeps its payment and touches no other", async (t) => {
+  const { env, mp, paid, has, rowsOf, timer } = await accounts(t);
+  // A table added later must be looked at here: emptied by deleteAccount, or known to hold nothing of an account.
+  const known = [...TABLES, "login_counts", "daily", "settings", "memory"].sort();
+  assert.deepEqual(env.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => r.name), known);
+  for (const h of [2, 3]) for (const [name, list] of Object.entries(rowsOf(h))) assert.ok(list.length, `${name} ${h}`);
+  assert.ok(timer(2).alarm && timer(2).data.size);
+  const other = json([rowsOf(3), rowsOf(1), [...timer(3).data], timer(3).alarm]), before = rowsOf(2);
+
+  const res = await leave(env, cookieOf(2));
+  assert.deepEqual([res.status, res.body], [200, {}]);
+  assert.equal(res.cookies.length, 1);
+  assert.match(res.cookies[0], /^__Host-hornero=;.*Max-Age=0/);
+  const { houses, payments, ...rest } = rowsOf(2);
+  assert.deepEqual(rest, Object.fromEntries(Object.keys(rest).map((n) => [n, []])));
+  assert.deepEqual(payments, before.payments);
+  assert.deepEqual(houses, [{ ...before.houses[0], recipes_left: 0 }]);
+  // By what they hold too: without their user, rowsOf would no longer find them.
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n, 1);
+  assert.deepEqual(env.db.prepare("SELECT email FROM login_codes").all().map((r) => r.email), ["casa3@x.com"]);
+  assert.deepEqual([timer(2).data.size, timer(2).alarm], [0, null]);
+  assert.equal(json([rowsOf(3), rowsOf(1), [...timer(3).data], timer(3).alarm]), other);
+  assert.equal((await leave(env, cookieOf(2))).status, 401);
+
+  mp.orders = [{ ...PAID, status: "refunded" }];
+  assert.deepEqual(await paid(), OK);
+  assert.deepEqual(has(), [0, 0]);
+  assert.ok(rowsOf(2).payments[0].reversed_at);
+
+  const post = (path, body) => handle(new Request(`http://x${path}`, { method: "POST", headers: { Origin: "http://x" }, body: json(body) }), env);
+  assert.equal((await post("/api/login", { email: "casa2@x.com" })).status, 200);
+  assert.equal((await post("/api/login/verify", { email: "casa2@x.com", code: env.mails[0].subject.match(/\d{6}/)[0] })).status, 200);
+  assert.equal(env.db.prepare("SELECT house_id FROM users WHERE email = 'casa2@x.com'").get().house_id, 4);
+});
+
+test("account: the household, an account in a personal house, a foreign page and no session delete nothing", async (t) => {
+  const { env, all } = await accounts(t);
+  env.db.exec("INSERT INTO houses (id, personal) VALUES (5, 1)");
+  signedIn(env, 5);
+  signedIn(env, 1); // the household's own house, reached with an email
+  const before = all();
+  for (const [status, headers, method] of [
+    [403, { "X-Hornero-Code": CODE }], [403, { "X-Hornero-Code": CODE, ...cookieOf(2) }], [403, cookieOf(1)], [403, cookieOf(5)],
+    [403, { ...cookieOf(2), Origin: "https://otra.com" }], [401, {}], [404, cookieOf(2), "GET"], [404, cookieOf(2), "DELETE"],
+  ]) {
+    const res = await leave(env, headers, method);
+    assert.equal(res.status, status, json([headers, method]));
+    assert.deepEqual(res.cookies, []);
+    assert.equal(all(), before, json([headers, method]));
+  }
+});
+
+test("account: if the timer can't be emptied nothing is deleted, and it can be tried again", async (t) => {
+  const { env, all, timer } = await accounts(t);
+  const before = all(), { deleteAll } = timer(2);
+  timer(2).deleteAll = async () => { throw new Error("down"); };
+  assert.equal((await leave(env, cookieOf(2))).status, 500);
+  assert.equal(all(), before);
+  timer(2).deleteAll = deleteAll;
+  assert.equal((await leave(env, cookieOf(2))).status, 200);
+});
+
+test("account: a session due to be renewed is signed out, and one that never cooked can leave", async (t) => {
+  clock(t);
+  const { env } = await twoHouses();
+  env.db.prepare("UPDATE sessions SET expires_at = ?").run(NOON + 864e5);
+  const me = await handle(new Request("http://x/api/me", { headers: { Origin: "http://x", ...cookieOf(2) } }), env);
+  assert.equal(me.headers.getSetCookie().length, 1); // renewed
+  env.db.prepare("UPDATE sessions SET expires_at = ?").run(NOON + 864e5);
+  const { status, cookies } = await leave(env, cookieOf(2));
+  assert.equal(status, 200);
+  assert.equal(cookies.length, 1);
+  assert.match(cookies[0], /^__Host-hornero=;.*Max-Age=0/);
+});
+
+test("account: a recipe the model was writing when it was deleted is not stored", async (t) => {
+  clock(t);
+  for (const [ask1, status] of [[ask("Pan"), 402], [ask("Pan", { fresh: true }), 402], [OWN, 401]]) {
+    const { env, b } = await twoHouses();
+    let asked, answer;
+    const started = new Promise((res) => (asked = res)), held = new Promise((res) => (answer = res));
+    const late = b(...ask1, () => ({ beta: { messages: { create: async () => (asked(), await held, { stop_reason: "end_turn", content: [{ type: "text", text: json(anyPlan("Pan")) }] }) } } }));
+    await started;
+    assert.equal((await leave(env, cookieOf(2))).status, 200);
+    answer();
+    assert.equal((await late).status, status, json(ask1));
+    assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM history WHERE house_id = 2").get().n, 0);
+  }
 });
