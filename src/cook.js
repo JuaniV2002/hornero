@@ -97,7 +97,8 @@ export function advance(cook, now) {
       const r = rems[c.rem];
       if (!r || now < reminderAt(c, r)) break;
       c.rem += 1;
-      push(r.text, `${c.dish}: quedan ${c.plan.steps[c.step].minutes - r.at_min} min de este paso.`);
+      const min = c.plan.steps[c.step].minutes - r.at_min;
+      push(r.text, `${c.dish}: ${min === 1 ? "queda" : "quedan"} ${min} min de este paso.`);
       continue;
     }
     if (owesAsk(c) && now >= c.done_at + ASK_MS) {

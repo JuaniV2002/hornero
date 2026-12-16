@@ -165,6 +165,8 @@ test("cook: stove then oven says to light it; oven then stove says to move", () 
     ["Pasá al horno, 200 °C", "Nivel medio, 25 min. Tocá cuando esté adentro."],
     ["¿Ya está en el horno?", "El reloj está esperando."],
   ]);
+  const last = { ...pan("fuego medio", 4), reminders: [{ at_min: 3, text: "Mirá la clara" }] };
+  assert.equal(pushesOf([last]).find((p) => p.title === "Mirá la clara").body, "Lomo: queda 1 min de este paso.");
   // "¿Ya está en el horno?" waits for an oven just lit to heat, and only for that one
   const asks = (...steps) => nextAlarm(advance({ ...begin(snap({ dish: "Lomo", steps }), 0), state: "run", step: 0, ends_at: 0 }, 0).cook);
   assert.equal(asks(pan("fuego fuerte", 8), horno()), 10 * MIN + NUDGE_MS);
