@@ -12,7 +12,7 @@ self.addEventListener("push", (e) => {
     const u = new URL(m.url, self.location.origin); // "//other.site" starts with "/" too: only this app's own pages
     if (typeof m.url === "string" && u.origin === self.location.origin) url = u.pathname + u.search;
   } catch {}
-  e.waitUntil(self.registration.showNotification(m.title || "Hornero", { body: m.body || "", icon: "/icon-192.png", data: { url } }));
+  e.waitUntil(self.registration.showNotification(m.title || "Hornero", { body: m.body || "", icon: "/icon-192.png", badge: "/badge-96.png", data: { url } }));
 });
 
 // A tap opens the app on the screen of the push: an open app is brought forward and told where to go (it read ?v= only at load).

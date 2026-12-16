@@ -1,4 +1,4 @@
-# Draws the app icon and writes public/icon-{180,192,512}.png, icon-maskable-512.png and favicon-96.png:
+# Draws the app icon and writes public/icon-{180,192,512}.png, icon-maskable-512.png, favicon-96.png and badge-96.png:
 #   uv run --with pillow --with numpy --with scipy python3 scripts/make-icons.py
 # The oven is scripts/icon-oven.png. The header oven (public/oven-*) and og.jpg are separate drawings.
 import pathlib
@@ -53,3 +53,8 @@ for size in (180,192,512): save(app.convert('RGB'),f'icon-{size}.png',size)
 save(draw(.345,4,17,42,.50,.497).convert('RGB'),'icon-maskable-512.png',512)
 # browsers do not round the tab icon
 m=Image.new('L',(N,N)); ImageDraw.Draw(m).rounded_rectangle((0,0,N-1,N-1),N*.22,fill=255); app.putalpha(m); save(app,'favicon-96.png',96)
+# Android's status bar paints only the alpha of the badge: the oven as a flat shape, with its mouth cut out
+b=Image.new('L',(N,N)); D=ImageDraw.Draw(b)
+D.rectangle((440,90,584,330),fill=255); D.pieslice((92,190,932,1030),180,360,fill=255); D.rectangle((92,609,932,800),fill=255); D.rounded_rectangle((40,790,984,920),40,fill=255)
+D.pieslice((332,450,692,810),180,360,fill=0); D.rectangle((332,629,692,790),fill=0)
+m=Image.new('RGBA',(N,N),(255,255,255,0)); m.putalpha(b); save(m,'badge-96.png',96)
