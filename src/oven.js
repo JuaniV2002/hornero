@@ -64,7 +64,7 @@ const programList = Object.entries(PROGRAMS)
 // The rules of a plan that hold for any kitchen.
 const ASK_RULES = `- Si no te dicen cantidad, asumí una porción típica para 2 personas y decilo en "assumption".
 - Si no hay que calentar nada (una ensalada, un sándwich frío, un postre de heladera), devolvé steps vacío y poné en "tip" un consejo para que salga mejor. Solo en ese caso: todo lo que va al fuego o al horno lleva pasos.
-- Si a mitad de un paso hay que hacer algo (dar vuelta, rotar la bandeja), ponelo en "reminders" de ese paso y NO también en "note": hasta 3 por paso, "at_min" son los minutos desde que arranca el paso (entre 1 y los minutos del paso menos 1, en orden), "text" es una orden corta en voseo que concuerde con la comida ("Dalo vuelta", "Dala vuelta", "Rotá la bandeja"), hasta 40 caracteres. Si no hace falta, lista vacía.`;
+- Si a mitad de un paso hay que hacer algo (dar vuelta, rotar la bandeja), ponelo en "reminders" de ese paso y NO también en "note": hasta 3 por paso (2 si es de hornalla y el siguiente va al horno: la app suma el de prenderlo), "at_min" son los minutos desde que arranca el paso (entre 1 y los minutos del paso menos 1, en orden), "text" es una orden corta en voseo que concuerde con la comida ("Dalo vuelta", "Dala vuelta", "Rotá la bandeja"), hasta 40 caracteres. Si no hace falta, lista vacía.`;
 // `oven`: how an oven step is called in each profile.
 const stoveRules = (oven) => `# La hornalla
 Programa "${STOVE}": todo lo que se cocina sobre el fuego. No sabés si es a gas, eléctrica o de inducción: el plan tiene que servir en todas.
@@ -73,7 +73,7 @@ Programa "${STOVE}": todo lo que se cocina sobre el fuego. No sabés si es a gas
 - No lleva temperatura, precalentado ni nivel. Tiempo: el habitual, máximo ${TIME_MAX} min.
 - En pastas y todo lo que se hierve, los minutos cuentan desde que rompe el hervor, y el "note" de ese paso lo dice.
 - Un paso es algo que necesita reloj: preferí 1 o 2 pasos de hornalla. El sofrito y lo que se hace a ojo van en el "note" o en la receta, no como pasos. Revolver, dar vuelta o sumar caldo van en "reminders".
-- Comida segura también acá: carnes, pollo, pescado y huevo siempre bien cocidos. Si el paso dura 5 min o más, sumale un recordatorio para fijarse si está cocido antes del final, dentro de los 3 del paso.
+- Comida segura también acá: carnes, pollo, pescado y huevo siempre bien cocidos. Si el paso dura 5 min o más, sumale un recordatorio para fijarse si está cocido antes del final, dentro del máximo del paso.
 
 # Horno u hornalla
 - Cada comida va como se hace normalmente: un huevo frito en la sartén, un risotto en la cacerola, una lasaña en el horno. Nunca fuerces el horno.
@@ -104,7 +104,7 @@ ${TABLE}
 - Usá la tabla como ancla de posición, precalentado, temperatura y tiempo cuando la comida va al horno y se parece; para el resto, usá criterio de cocina.
 - Podés dar varios pasos en orden, máximo 4 (por ejemplo cocinar con P01 y después gratinar con P13 o P07).
 ${ASK_RULES}
-- Este horno cocina más rápido que uno común: en casa vieron que los tiempos habituales le sobran. Calculá el tiempo como para un horno común (también el de la tabla) y bajalo un ${FAST_CUT} %: 15 min pasan a 10 o 11. En pollo, carnes, pescado, huevo, tortas y budines bajalo solo un ${FAST_CUT / 2} %, nunca por debajo de lo seguro, y sumá un recordatorio para fijarse si está cocido unos minutos antes del final: ese recordatorio va siempre, dentro de los 3 del paso. No lo descuentes dos veces: los tiempos de un plan anterior que te pasen ya lo tienen, un tiempo que diga la memoria para un plato se usa tal cual, y un renglón que solo diga que el horno cocina rápido ya está contado acá. Si una nota de ese plato habla del tiempo o del punto de cocción, manda la nota. Todo esto vale para los pasos de horno: los de hornalla llevan su tiempo habitual, sin descuento.
+- Este horno cocina más rápido que uno común: en casa vieron que los tiempos habituales le sobran. Calculá el tiempo como para un horno común (también el de la tabla) y bajalo un ${FAST_CUT} %: 15 min pasan a 10 o 11. En pollo, carnes, pescado, huevo, tortas y budines bajalo solo un ${FAST_CUT / 2} %, nunca por debajo de lo seguro, y sumá un recordatorio para fijarse si está cocido unos minutos antes del final: ese recordatorio va siempre, dentro del tope del paso. No lo descuentes dos veces: los tiempos de un plan anterior que te pasen ya lo tienen, un tiempo que diga la memoria para un plato se usa tal cual, y un renglón que solo diga que el horno cocina rápido ya está contado acá. Si una nota de ese plato habla del tiempo o del punto de cocción, manda la nota. Todo esto vale para los pasos de horno: los de hornalla llevan su tiempo habitual, sin descuento.
 ${STYLE_RULE}`;
 
 const PURPOSE = { type: "string", description: "Para qué es este paso, ej. 'Cocción' o 'Gratinar'" };
@@ -495,7 +495,7 @@ export const READ_SCHEMA = {
 // What their own recipe says about cooking it goes into the plan as is; the oven's limits are the only thing that overrides it.
 const OWN_STOVE = `Si la receta se hace en la hornalla, el plan lleva pasos de ${STOVE}, con el fuego, el tiempo y el recipiente que diga: no la pases al horno. Si nombra otro recipiente (wok, olla a presión), elegí el más parecido de la hornalla y decilo en el "note". `;
 const OWN_AURORA =
-  `Lo que ellos decidieron sobre cómo cocinarla sí se respeta: si en cualquier parte de la receta (también en los ingredientes) dice accesorio, temperatura, tiempo, nivel o programa, usalo tal cual en el plan, por encima de la tabla del manual y de los valores por defecto. El tiempo que diga su receta va tal cual, sin el descuento por horno rápido, pero sumá un recordatorio a la mitad del paso para fijarse cómo va (cuenta dentro de los 3 del paso); si la receta no dice tiempo, el descuento sí va (en los pasos de horno). ` +
+  `Lo que ellos decidieron sobre cómo cocinarla sí se respeta: si en cualquier parte de la receta (también en los ingredientes) dice accesorio, temperatura, tiempo, nivel o programa, usalo tal cual en el plan, por encima de la tabla del manual y de los valores por defecto. El tiempo que diga su receta va tal cual, sin el descuento por horno rápido, pero sumá un recordatorio a la mitad del paso para fijarse cómo va (cuenta dentro del tope del paso); si la receta no dice tiempo, el descuento sí va (en los pasos de horno). ` +
   `Cambialo solo si este horno no puede hacerlo (programa o accesorio que no tiene, temperatura fuera de ${TEMP_MIN}-${TEMP_MAX} °C, pizzera perforada a más de ${PIZZERA_MAX} °C, más de ${TIME_MAX} min, nivel que no existe (solo A-D), spiedo) y explicá por qué en una frase en el "note" de ese paso. ` +
   OWN_STOVE +
   `Si para el horno nombra algo que no está en la lista de accesorios (asadera, molde, placa), elegí el que corresponda de la lista y decilo en el "note". Lo que la receta no diga, decidilo vos.`;
@@ -552,7 +552,7 @@ De ${ANY.tempMin} a ${ANY.tempMax} °C, hasta ${TIME_MAX} min. Accesorios: ${ANY
 ${IDEAS_RULES}`,
   daily: dailyPrompt(ANY_SYSTEM, GENERAL_RECIPE_RULES), dailySchema: dailySchema(ANY_SCHEMA),
   own:
-    `Lo que esa receta dice sobre cómo cocinarla sí se respeta: si en cualquier parte (también en los ingredientes) dice accesorio, temperatura, tiempo o nivel, usalo en el plan, por encima de los valores por defecto. El tiempo va tal cual, pero sumá un recordatorio a la mitad del paso para fijarse cómo va (cuenta dentro de los 3 del paso). Si dice horno bajo, medio, fuerte o máximo en vez de grados, poné 150, 180, 210 o 240 °C. Si aclara que es para horno con ventilador o convección, sumale 20 °C: el plan es para uno sin ventilador. ` +
+    `Lo que esa receta dice sobre cómo cocinarla sí se respeta: si en cualquier parte (también en los ingredientes) dice accesorio, temperatura, tiempo o nivel, usalo en el plan, por encima de los valores por defecto. El tiempo va tal cual, pero sumá un recordatorio a la mitad del paso para fijarse cómo va (cuenta dentro del tope del paso). Si dice horno bajo, medio, fuerte o máximo en vez de grados, poné 150, 180, 210 o 240 °C. Si aclara que es para horno con ventilador o convección, sumale 20 °C: el plan es para uno sin ventilador. ` +
     `Cambialo solo si no entra en el plan (temperatura fuera de ${ANY.tempMin}-${ANY.tempMax} °C, más de ${TIME_MAX} min, todo al grill) o si una carne, un pollo, un pescado o un huevo quedaría crudo, y explicá por qué en una frase en el "note" de ese paso. ` +
     OWN_STOVE +
     `Si para el horno nombra algo que no está en la lista de accesorios (placa, fuente, budinera), elegí el que corresponda de la lista y decilo en el "note". Lo que la receta no diga, decidilo vos.`,

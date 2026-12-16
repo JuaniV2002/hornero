@@ -149,6 +149,7 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
     throw err;
   }
 }
+let delLost = false; // a delete of the account whose answer never came: it may well be done
 async function send(path, body, method) {
   if (gone) return never;
   if (DEMO) return demoApi(path, body, method);
@@ -167,6 +168,7 @@ async function send(path, body, method) {
       signal: ctl.signal,
     });
   } catch {
+    if (path === '/api/account/delete') delLost = true;
     // net: the request never got an answer (dropped or given up), unlike an error the server sent
     throw Object.assign(new Error(ctl.signal.aborted ? 'Tardó demasiado. Probá de nuevo.' : 'No hay conexión. Revisá el wifi y probá de nuevo.'), { net: true });
   } finally {
@@ -175,9 +177,10 @@ async function send(path, body, method) {
   if (gone) return never;
   if (res.status === 401) {
     // At the gate or the landing nothing of an account is loaded yet: the form that asked says so. Inside, everything goes.
-    if (signedOut()) localStorage.removeItem(KEY); else forget(house ? 'house' : 'mail');
+    if (signedOut()) localStorage.removeItem(KEY); else forget(delLost ? 'gone' : house ? 'house' : 'mail');
     throw new AuthError();
   }
+  if (res.ok) delLost = false; // the account is still there: a 401 after this is an ordinary one
   const data = await res.json().catch(() => null);
   if (!res.ok || (data && data.error)) {
     const said = !!data && typeof data.error === 'string' && !!data.error; // the server's own words; without them the gate has its own for each status
@@ -412,8 +415,8 @@ function stepCard(s, i, total) {
   top.append(left, fire ? stove(s) : oven(s));
 
   const facts = h('dl', 'facts');
-  if (fire) facts.append(fact('Fuego', (FIRES[s.position] || ['?'])[0]), fact('Tiempo', s.minutes + ' min'), fact('Recipiente', (PANS[s.accessory] || [, '?'])[1]));
-  else facts.append(fact('Temperatura', s.temp_c + ' °C', any && heatWord(s.temp_c)), fact('Tiempo', s.minutes + ' min'), fact('Nivel', String(s.position ?? '?')));
+  if (fire) facts.append(fact('Fuego', (FIRES[s.position] || ['?'])[0]), fact('Tiempo', (s.minutes || 0) + ' min'), fact('Recipiente', (PANS[s.accessory] || [, '?'])[1]));
+  else facts.append(fact('Temperatura', s.temp_c + ' °C', any && heatWord(s.temp_c)), fact('Tiempo', (s.minutes || 0) + ' min'), fact('Nivel', String(s.position ?? '?')));
 
   const how = h('ul', 'how');
   if (!fire) how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
@@ -539,7 +542,7 @@ function slip(st) {
   const b = h('button', 'slip'), go = h('span', 'go', '›');
   b.type = 'button';
   go.setAttribute('aria-hidden', 'true');
-  b.append(h('b', '', String(st.program ?? '?')), h('span', '', isStove(st) ? st.position + ', ' + st.minutes + ' min, ' + st.accessory : st.temp_c + ' °C, ' + st.minutes + ' min, ' + levelOf(st)), h('span', 'sr', 'Ver la cocción'), go);
+  b.append(h('b', '', String(st.program ?? '?')), h('span', '', isStove(st) ? st.position + ', ' + (st.minutes || 0) + ' min, ' + st.accessory : st.temp_c + ' °C, ' + (st.minutes || 0) + ' min, ' + levelOf(st)), h('span', 'sr', 'Ver la cocción'), go);
   return b;
 }
 // `slips` off on v-today, where the step cards follow on the same screen (6.2).
@@ -603,7 +606,7 @@ $('recipe-retry').addEventListener('click', () => getRecipe(current));
 // no program, level, accessory or reminder of this one. The grill is told: every oven calls it that. A stove step tells its fire and pan.
 function shareText(dish, r, steps) {
   const one = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-  const heat = (st) => isStove(st) ? st.position + ', ' + st.minutes + ' min, en la ' + st.accessory : (st.program === 'Grill' ? 'al grill, ' : '') + st.temp_c + ' °C, ' + st.minutes + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
+  const heat = (st) => isStove(st) ? st.position + ', ' + (st.minutes || 0) + ' min, en la ' + st.accessory : (st.program === 'Grill' ? 'al grill, ' : '') + st.temp_c + ' °C, ' + (st.minutes || 0) + ' min' + (st.preheat_min > 0 ? ', con el horno precalentado' : '');
   const out = ['*' + one(dish) + '*'];
   if (r.servings) out.push('_Rinde ' + one(r.servings) + '._');
   if (r.ingredients.length) {
@@ -637,7 +640,7 @@ function shareText(dish, r, steps) {
   return out.join('\n');
 }
 $('recipe-share').addEventListener('click', async () => {
-  const text = shareText(current.plan.dish || current.dish, current.recipe, current.plan.steps);
+  const text = shareText(title(current), current.recipe, current.plan.steps);
   if (navigator.share) {
     try { await navigator.share({ text }); } catch (e) { if (e.name !== 'AbortError') toast('No pude compartirla.'); }
     return;
@@ -1551,7 +1554,7 @@ $('acct-del').addEventListener('click', async () => {
   } catch (err) {
     if (err instanceof AuthError) return; // already out: api() is reloading to the gate
     $('acct-del').disabled = $('out').disabled = false;
-    return toast(err.message); // no connection and the server each have their own words; an answer lost on the way is found out on the next try
+    return toast(err.message); // no connection and the server each have their own words; an answer lost on the way is found out on the next try (delLost)
   }
   signedOff('gone');
 });
@@ -1658,8 +1661,8 @@ function paintCook() {
     for (const id of ['cook-burn', 'cook-ends', 'cook-now', 'cook-go', 'cook-hint', 'cook-tip', 'cook-pause', 'cook-cancel', 'cook-step']) $(id).hidden = true;
     return;
   }
-  const steps = c.plan.steps, s = steps[c.step], st = c.state, now = srvNow(), fire = isStove(s), cold = coldOven(steps, c.step), moved = afterStove(steps, c.step);
-  const left = st === 'paused' ? c.left_ms : c.ends_at != null ? c.ends_at - now : s.minutes * MIN;
+  const steps = c.plan.steps, s = steps[c.step], mins = s.minutes || 0, st = c.state, now = srvNow(), fire = isStove(s), cold = coldOven(steps, c.step), moved = afterStove(steps, c.step);
+  const left = st === 'paused' ? c.left_ms : c.ends_at != null ? c.ends_at - now : mins * MIN;
   const fromRun = st === 'run' || (st === 'paused' && c.paused_from === 'run');
   setText('cook-dish', c.dish);
   glass.classList.toggle('idle', st !== 'preheat' && st !== 'run' && st !== 'done');
@@ -1684,7 +1687,7 @@ function paintCook() {
   // what is left, confirmations not counted
   $('cook-ends').hidden = st !== 'preheat' && st !== 'run';
   if (!$('cook-ends').hidden) {
-    const rest = steps.reduce((t, x, i) => t + (i > c.step || (st === 'preheat' && i === c.step) ? x.minutes + (coldOven(steps, i) ? x.preheat_min : 0) : 0), 0);
+    const rest = steps.reduce((t, x, i) => t + (i > c.step || (st === 'preheat' && i === c.step) ? (x.minutes || 0) + (coldOven(steps, i) ? x.preheat_min || 0 : 0) : 0), 0);
     const end = new Date(c.ends_at + rest * MIN - skew);
     setText('cook-ends', 'Termina a eso de las ' + pad2(end.getHours()) + ':' + pad2(end.getMinutes()));
   }
@@ -1692,8 +1695,8 @@ function paintCook() {
   const burn = $('cook-burn'), prog = $('cook-progress');
   burn.hidden = !fromRun;
   if (fromRun) {
-    prog.max = s.minutes;
-    prog.value = Math.min(s.minutes, Math.max(0, s.minutes - left / MIN));
+    prog.max = mins;
+    prog.value = Math.min(mins, Math.max(0, mins - left / MIN));
     const k = c.started_at + ':' + c.step;
     if (burn.dataset.k !== k) {
       burn.dataset.k = k;
@@ -1833,7 +1836,7 @@ function paintCookStart() {
 
 // "Para comer a las": an empty time starts now. A time more than an hour ago is tomorrow's; one too close starts now.
 // The same sum as begin in src/cook.js: the preheat of step 1, and of an oven lit after the stove.
-const planMin = (steps) => steps.reduce((t, s, i) => t + s.minutes + ((i === 0 || coldOven(steps, i)) && Number.isInteger(s.preheat_min) && s.preheat_min > 0 ? Math.min(s.preheat_min, 30) : 0), 0);
+const planMin = (steps) => steps.reduce((t, s, i) => t + (s.minutes || 0) + ((i === 0 || coldOven(steps, i)) && Number.isInteger(s.preheat_min) && s.preheat_min > 0 ? Math.min(s.preheat_min, 30) : 0), 0);
 function readyAt(when, steps) {
   const v = when.querySelector('input').value;
   if (!v) return null;
@@ -2219,7 +2222,7 @@ function demoCook(path, body, method) {
     else if (c && body.step === c.step) {
       if (body.action === 'go' && body.state === 'scheduled' && c.state !== 'scheduled') {} // the oven already started
       else if (body.action === 'go' && c.state === 'scheduled') Object.assign(c, demoFirst(c.plan, now));
-      else if (body.action === 'go' && ['preheat', 'wait_food', 'wait_change'].includes(c.state)) Object.assign(c, { state: 'run', ends_at: now + c.plan.steps[c.step].minutes * 60000, rem: 0 });
+      else if (body.action === 'go' && ['preheat', 'wait_food', 'wait_change'].includes(c.state)) Object.assign(c, { state: 'run', ends_at: now + (c.plan.steps[c.step].minutes || 0) * 60000, rem: 0 });
       if (body.action === 'pause' && (c.state === 'preheat' || c.state === 'run')) Object.assign(c, { state: 'paused', paused_from: c.state, left_ms: Math.max(0, c.ends_at - now), ends_at: null });
       if (body.action === 'resume' && c.state === 'paused') Object.assign(c, { state: c.paused_from, ends_at: now + c.left_ms, left_ms: null, paused_from: null });
     }

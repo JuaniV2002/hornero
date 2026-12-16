@@ -736,7 +736,7 @@ test("history edit: rewrites a 'mine' row's dish, quantity, keys and recipe, kee
   assert.equal(row.dish, "Empanadas de atún y huevo");
   assert.equal(row.quantity, "");
   assert.deepEqual(row.recipe, { servings: "", ingredients: ["12 tapas"], steps: [] });
-  assert.deepEqual(row.plan, plan());
+  assert.deepEqual(row.plan, { ...plan(), dish: "Empanadas de atún y huevo" });
   assert.equal(row.favorite, true);
   assert.equal(ai.calls.length, 0);
   assert.equal(env.db.prepare("SELECT dish_key FROM history WHERE id = 1").get().dish_key, "empanadas de atún y huevo");
@@ -767,7 +767,7 @@ test("suggest: their own recipe wins the lookup among saved rows; fresh on it se
   assert.deepEqual(out.recipe.ingredients, ["12 tapas", "2 latas de atún"]);
   assert.match(ai.calls[0].messages[0].content, /receta de ellos[\s\S]*usalo tal cual en el plan[\s\S]*- 12 tapas[\s\S]*- Rehogá la cebolla\./);
   // Their recipe's time is theirs: no fast-oven cut on it, only a check two thirds in.
-  assert.match(ai.calls[0].messages[0].content, /El tiempo que diga su receta va tal cual, sin el descuento por horno rápido, pero sumá un recordatorio a la mitad del paso para fijarse cómo va \(cuenta dentro de los 3 del paso\); si la receta no dice tiempo, el descuento sí va \(en los pasos de horno\)\./);
+  assert.match(ai.calls[0].messages[0].content, /El tiempo que diga su receta va tal cual, sin el descuento por horno rápido, pero sumá un recordatorio a la mitad del paso para fijarse cómo va \(cuenta dentro del tope del paso\); si la receta no dice tiempo, el descuento sí va \(en los pasos de horno\)\./);
   assert.equal(env.db.prepare("SELECT recipe_src FROM history WHERE id = 1").get().recipe_src, "mine");
   assert.equal(env.db.prepare("SELECT recipe_src FROM history WHERE id = 2").get().recipe_src, "sonnet"); // untouched
   assert.equal(env.db.prepare("SELECT COUNT(*) n FROM history").get().n, 3);
@@ -896,6 +896,52 @@ test("recipe: a 'mine' row answers its own recipe without a model call; one that
   const make = () => ({ beta: { messages: { create: async () => (env.db.prepare("UPDATE history SET recipe = ?, recipe_src = 'mine' WHERE id = 2").run(mineJson), ok(recipe())) } } });
   assert.equal((await handle(post("/api/history/2/recipe"), env, make)).status, 409);
   assert.equal(env.db.prepare("SELECT recipe FROM history WHERE id = 2").get().recipe, mineJson);
+});
+
+test("recipe: renaming their own recipe renames its saved plans too, and nothing else of them; without a plan there is still none", async () => {
+  const env = fakeEnv();
+  await handle(post("/api/history", mineBody), env, fakeClient(ok(plan())).make);
+  const row = () => env.db.prepare("SELECT dish, plan, plan_base FROM history WHERE id = 1").get();
+  const before = JSON.parse(row().plan);
+  const rename = async (dish) => (await handle(post("/api/history/1", { ...mineBody, dish }), env)).json();
+  assert.deepEqual((await rename('Tarta "de" Ñoquis')).plan, { ...before, dish: 'Tarta "de" Ñoquis' });
+  assert.equal(row().plan_base, null);
+  env.db.prepare("UPDATE history SET plan_base = plan").run();
+  await rename("Torta");
+  assert.deepEqual([row().dish, JSON.parse(row().plan), JSON.parse(row().plan_base)], ["Torta", { ...before, dish: "Torta" }, { ...before, dish: "Torta" }]);
+  env.db.prepare("UPDATE history SET plan = 'null', plan_base = NULL").run();
+  await rename("Flan");
+  assert.equal(row().plan, "null");
+  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const title = new Function(`${js.match(/^const title = .*$/m)[0]} return title;`)();
+  assert.equal(title({ recipe_src: "mine", dish: "Nuevo", plan: { dish: "Viejo" } }), "Nuevo"); // a row renamed before
+  assert.match(js, /shareText\(title\(current\), /);
+});
+
+test("app: a 401 says the account is gone only after a delete whose answer was lost", async () => {
+  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const src = js.match(/^let delLost = .*\nasync function send\([\s\S]*?\n}\n/m)[0];
+  const after = async (...calls) => {
+    const left = [];
+    class AuthError extends Error {}
+    const answers = calls.map((c) => c[1]);
+    const fetch = async () => { const s = answers.shift(); if (!s) throw new TypeError("net"); return new Response("{}", { status: s }); };
+    const send = new Function("fetch", "AuthError", "forget", "gone", "DEMO", "KEY", "localStorage", "signedOut", `${src} return send;`)(
+      fetch, AuthError, (f) => left.push(f), false, false, "k", { getItem: () => "" }, () => false);
+    for (const [path] of calls) await send(path, {}, "POST").catch(() => {});
+    return left;
+  };
+  const DEL = "/api/account/delete";
+  assert.deepEqual(await after([DEL, 0], [DEL, 401]), ["gone"]);
+  assert.deepEqual(await after([DEL, 0], ["/api/cook", 401]), ["gone"]); // the page's own calls can find out first
+  assert.deepEqual(await after([DEL, 401]), ["mail"]);
+  assert.deepEqual(await after([DEL, 500], [DEL, 401]), ["mail"]);
+  assert.deepEqual(await after(["/api/cook", 0], [DEL, 401]), ["mail"]);
+  assert.deepEqual(await after([DEL, 0], ["/api/cook", 200], [DEL, 401]), ["mail"]); // it never arrived
+});
+
+test("prompt: a hornalla step before the oven gets at most two reminders from the model: the app adds the third", () => {
+  assert.match(SYSTEM_PROMPT, /hasta 3 por paso \(2 si es de hornalla y el siguiente va al horno: la app suma el de prenderlo\)/);
 });
 
 // --- One paid run per row's recipe: the claim (migration 0007) ---
@@ -2343,7 +2389,7 @@ test("note adjust: a result is dropped when a cook started on the adjusted plan,
   hang.releases[0](ok(adjusted()));
   await Promise.all(s.runs);
   row = rowOf(env);
-  assert.deepEqual(JSON.parse(row.plan), plan());
+  assert.deepEqual(JSON.parse(row.plan), { ...plan(), dish: "Granola" });
   assert.equal(row.note_applied, null);
 });
 
@@ -2468,7 +2514,7 @@ test("ideas: their saved dishes go along, once per dish and newest first; not th
 test("fast oven: plans cut usual times by FAST_CUT, half that for meat and cakes, without stacking on notes or memory", () => {
   assert.equal(ovenJs.FAST_CUT, 30);
   for (const s of ["Este horno cocina más rápido que uno común", "(también el de la tabla) y bajalo un 30 %", "15 min pasan a 10 o 11",
-    "En pollo, carnes, pescado, huevo, tortas y budines bajalo solo un 15 %, nunca por debajo de lo seguro", "va siempre, dentro de los 3 del paso",
+    "En pollo, carnes, pescado, huevo, tortas y budines bajalo solo un 15 %, nunca por debajo de lo seguro", "va siempre, dentro del tope del paso",
     "los tiempos de un plan anterior que te pasen ya lo tienen", "un tiempo que diga la memoria para un plato se usa tal cual",
     "ya está contado acá", "Si una nota de ese plato habla del tiempo o del punto de cocción, manda la nota"]) assert.ok(SYSTEM_PROMPT.includes(s), s);
   // The memory spends no line on it, but keeps what they loved for the ideas.

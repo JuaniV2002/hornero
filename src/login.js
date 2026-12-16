@@ -143,7 +143,7 @@ export async function useCode(env, email, code, ip) {
 // Secure and __Host- in local dev too: browsers treat http://localhost as secure (checked in Chromium, not in Safari).
 const cookie = (token, life = SESSION_LIFE) => `__Host-hornero=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${life / 1000}`;
 export const NO_COOKIE = cookie("", 0);
-const tokenOf = (request) => request.headers.get("Cookie")?.match(/(?:^|;\s*)__Host-hornero=([\w-]{43})(?:;|$)/)?.[1];
+export const tokenOf = (request) => request.headers.get("Cookie")?.match(/(?:^|;\s*)__Host-hornero=([\w-]{43})(?:;|$)/)?.[1];
 
 // Whether a request that changes something comes from our own page. Sec-Fetch-Site first: the app's pages are served with
 // Referrer-Policy: no-referrer, under which a browser may send "Origin: null" from the page itself.

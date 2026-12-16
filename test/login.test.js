@@ -514,3 +514,15 @@ test("migration 0012: over a database in use every row stays, and the code befor
   const after = new Map(db.prepare("SELECT name, sql FROM sqlite_master").all().map((x) => [x.name, x.sql]));
   for (const { name, sql } of tables) assert.equal(after.get(name), sql);
 });
+
+test("login: /api/me drops the cookie of a dead session; no other answer does, nor without a cookie", async (t) => {
+  clock(t);
+  const env = fakeEnv(), dead = { Cookie: `__Host-hornero=${"x".repeat(43)}` };
+  const res = await me(env, dead);
+  assert.deepEqual([res.status, res.body], [200, { email: null, house: null }]);
+  assert.match(res.set, /^__Host-hornero=;.*Max-Age=0/);
+  assert.equal((await me(env)).set, null);
+  const other = await call(env, "GET", "/api/history", undefined, dead);
+  assert.deepEqual([other.status, other.set], [401, null]);
+  assert.equal((await me(env, await signIn(env, ANA))).set, null);
+});

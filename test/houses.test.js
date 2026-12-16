@@ -1087,8 +1087,8 @@ async function asksOf(t, house, made) {
 // Hashes of what the household's routes sent before accounts had an oven of their own: not one byte may change by accident.
 // A wanted change to its prompts changes them here too.
 const HOUSEHOLD = {
-  plan: "969b2cd385b13b38", recipe: "385adee04a343d94", note: "601e1de761445351", again: "fd21841c9e092324",
-  own: "105db4e0bd712598", "own note": "95133d4ae4914af2", ideas: "1cef82c53be86194", today: "c51f234fbb907a46",
+  plan: "0375b5aee6e09fe3", recipe: "385adee04a343d94", note: "53c1291aae040cfd", again: "0aac3ca5f9c7df3c",
+  own: "c4d2de6c4679e272", "own note": "c6cbe4d98581abf0", ideas: "1cef82c53be86194", today: "611c1843cfae6075",
 };
 test("oven: the household's questions to the model are the ones it always had", async (t) => {
   const asks = await asksOf(t, 1, plan("Pan"));

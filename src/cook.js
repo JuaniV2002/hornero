@@ -10,7 +10,7 @@ export const NUDGE_MS = 3 * MIN; // a confirmation still pending this long gets 
 export const ASK_MS = 45 * MIN; // "¿Cómo salió?" after it's done: by then they've eaten
 
 const low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
-const stepMs = (c) => c.plan.steps[c.step].minutes * MIN;
+const stepMs = (c) => (c.plan.steps[c.step].minutes || 0) * MIN;
 // A finished cooking of a saved plan still owes one "¿Cómo salió?" (done_at: missing on one finished before it existed).
 const owesAsk = (c) => c.state === "done" && c.plan_id != null && c.done_at != null && !c.asked;
 const reminderAt = (c, r) => c.ends_at - stepMs(c) + r.at_min * MIN; // the step's start moves with every pause
@@ -31,7 +31,7 @@ const firstState = (plan, at) => {
 export function begin(snap, now) {
   const base = { dish: snap.dish, plan: snap.plan, plan_id: snap.plan_id ?? null, day: snap.day ?? null, step: 0, rem: 0, started_at: now };
   if (snap.ready_by != null) {
-    const at = snap.ready_by - snap.plan.steps.reduce((t, s, i, all) => t + s.minutes + (i === 0 || coldOven(all, i) ? s.preheat_min : 0), 0) * MIN;
+    const at = snap.ready_by - snap.plan.steps.reduce((t, s, i, all) => t + (s.minutes || 0) + ((i === 0 || coldOven(all, i)) && s.preheat_min || 0), 0) * MIN;
     if (at > now) return { ...base, state: "scheduled", ends_at: at, ready_by: snap.ready_by };
   }
   return { ...base, ...firstState(snap.plan, now) };
@@ -45,15 +45,15 @@ const changedYet = (s) => (/^(Horno|Grill)$/.test(s.program) ? "¿Ya cambiaste e
 // The push that asks to move on to step `i`: [title, body].
 function changePush(steps, i) {
   const s = steps[i], prev = steps[i - 1];
-  if (coldOven(steps, i)) return [lightOven(s), `Meté la comida cuando esté caliente: ${levelOf(s)}, ${s.minutes} min. Tocá cuando esté adentro.`];
-  if (afterStove(steps, i)) return [`Pasá al horno, ${s.temp_c} °C`, `${levelOf(s).replace("n", "N")}, ${s.minutes} min. Tocá cuando esté adentro.`];
-  if (!isStove(s)) return [changeTo(s), `${s.temp_c} °C, ${levelOf(s)}, ${s.minutes} min. Tocá cuando lo cambies.`];
+  if (coldOven(steps, i)) return [lightOven(s), `Meté la comida cuando esté caliente: ${levelOf(s)}, ${s.minutes || 0} min. Tocá cuando esté adentro.`];
+  if (afterStove(steps, i)) return [`Pasá al horno, ${s.temp_c} °C`, `${levelOf(s).replace("n", "N")}, ${s.minutes || 0} min. Tocá cuando esté adentro.`];
+  if (!isStove(s)) return [changeTo(s), `${s.temp_c} °C, ${levelOf(s)}, ${s.minutes || 0} min. Tocá cuando lo cambies.`];
   const title = !isStove(prev) ? `Pasá a la hornalla, ${s.position}` : prev.accessory !== s.accessory ? `Pasá a la ${s.accessory}, ${s.position}` : `${prev.position === s.position ? "Seguí" : "Cambiá"} a ${s.position}`;
-  return [title, `En la ${s.accessory}, ${s.minutes} min. Tocá cuando esté al fuego.`];
+  return [title, `En la ${s.accessory}, ${s.minutes || 0} min. Tocá cuando esté al fuego.`];
 }
 
 // When a confirmation still pending gets its push: an oven lit at that change heats up first.
-const nudgeAt = (c) => c.since + NUDGE_MS + (c.state === "wait_change" && coldOven(c.plan.steps, c.step) ? c.plan.steps[c.step].preheat_min * MIN : 0);
+const nudgeAt = (c) => c.since + NUDGE_MS + (c.state === "wait_change" && coldOven(c.plan.steps, c.step) ? (c.plan.steps[c.step].preheat_min || 0) * MIN : 0);
 
 // Everything due up to `now`: the new cooking and the pushes it owes, in order.
 export function advance(cook, now) {

@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { pushAll, vapidJwk, publicKey, unb64u } from "./push.js";
 import { ACTIONS } from "./cook.js";
-import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, network, NO_COOKIE } from "./login.js";
+import { emailOf, sendCode, useCode, sessionOf, endSession, ownPage, sweep, network, NO_COOKIE, tokenOf } from "./login.js";
 import { buyPack, paidId, payerOf, settlePayment, settleHouse } from "./pay.js";
 import { isStove, ovenOf, TIME_MAX, cleanPlan, stepReminders, RECIPE_SCHEMA, cleanRecipe, READ_PROMPT, READ_SCHEMA, MEMORY_PROMPT, MEMORY_SCHEMA, IDEAS_SCHEMA } from "./oven.js";
 
@@ -568,7 +568,7 @@ async function adjustPlan(env, house, makeClient, row) {
   if (!(await env.DB.prepare(sql).bind(...args, row.id, house, row.note, row.plan, row.plan_base, row.recipe).first())) console.log("adjust stale");
 }
 
-// Editing their own recipe (5.3): a plain write, no model call; the plan stays as it is.
+// Editing their own recipe (5.3): a plain write, no model call; of the plan only the name of the dish changes.
 async function editRecipe(env, house, id, body) {
   const prev = await env.DB.prepare("SELECT recipe_src FROM history WHERE id = ? AND house_id = ?").bind(id, house).first();
   if (!prev) return fail(404, "No existe esa entrada.");
@@ -577,9 +577,9 @@ async function editRecipe(env, house, id, body) {
   if (mine instanceof Response) return mine;
   const { dish, recipe } = mine;
   const row = await env.DB.prepare(
-    "UPDATE history SET dish = ?, quantity = ?, dish_key = ?, quantity_key = ?, recipe = ? WHERE id = ? AND house_id = ? AND recipe_src = 'mine' RETURNING *"
+    "UPDATE history SET dish = ?, quantity = ?, dish_key = ?, quantity_key = ?, recipe = ?, plan = json_set(plan, '$.dish', ?), plan_base = json_set(plan_base, '$.dish', ?) WHERE id = ? AND house_id = ? AND recipe_src = 'mine' RETURNING *"
   )
-    .bind(dish, recipe.servings, key(dish), key(recipe.servings), JSON.stringify(recipe), id, house)
+    .bind(dish, recipe.servings, key(dish), key(recipe.servings), JSON.stringify(recipe), dish, dish, id, house)
     .first();
   return row ? json(toRow(row)) : fail(404, "No existe esa entrada.");
 }
@@ -871,7 +871,7 @@ async function memFacts(env, house) {
   const recent = await all("SELECT dish, quantity FROM history WHERE house_id = ? ORDER BY created_at DESC, id DESC LIMIT 30");
   const often = await all("SELECT dish, COUNT(*) AS n FROM history WHERE house_id = ? GROUP BY dish_key HAVING n > 1 ORDER BY n DESC, MAX(id) DESC LIMIT 15");
   if (!noted.length && !own.length && recent.length < 3) return null;
-  const how = (plan) => JSON.parse(plan).steps.map((s) => (isStove(s) ? `hornalla, ${s.position}, ${s.minutes} min, ${s.accessory}` : `${s.temp_c} °C, ${s.minutes} min, ${s.accessory}, nivel ${s.position}`)).join("; ") || "sin pasos";
+  const how = (plan) => JSON.parse(plan).steps.map((s) => (isStove(s) ? `hornalla, ${s.position}, ${s.minutes || 0} min, ${s.accessory}` : `${s.temp_c} °C, ${s.minutes || 0} min, ${s.accessory}, nivel ${s.position}`)).join("; ") || "sin pasos";
   const text = (recipe) => {
     const r = JSON.parse(recipe);
     return cut([...r.ingredients, ...r.steps].join("; "), 400);
@@ -1295,7 +1295,11 @@ export async function handle(request, env, makeClient = makeAnthropic, ctx) {
     if (request.method === "POST" && pathname === "/api/pack/paid") return await packPaid(request, env);
     const who = await houseOf(request, env);
     // The landing asks who is here on every visit: nobody is an answer, not an error. A wrong code still is one.
-    if (who instanceof Response && who.status === 401 && pathname === "/api/me" && request.method === "GET" && !request.headers.get("X-Hornero-Code")) return json({ email: null, house: null });
+    // A dead cookie is dropped only here: on any 401, a late answer could take a fresh sign-in with it.
+    if (who instanceof Response && who.status === 401 && pathname === "/api/me" && request.method === "GET" && !request.headers.get("X-Hornero-Code")) {
+      const nobody = json({ email: null, house: null });
+      return tokenOf(request) ? withCookie(nobody, NO_COOKIE) : nobody;
+    }
     if (who instanceof Response) return who;
     const res = await route(request, env, pathname, who, makeClient, ctx);
     // The renewed cookie must not undo the one that signs a deleted account out.

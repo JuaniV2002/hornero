@@ -194,10 +194,14 @@ test("cook: to eat at a time, the oven lit after the stove counts its preheat; t
     [[{ ...pan("fuego fuerte", 12), reminders: [{ at_min: 2, text: "Prendé el horno a 200 °C" }] }, horno()], 37], // lit ahead
     [[horno(), pan("fuego medio", 5)], 40],
     [[horno(), horno({ preheat_min: 5 })], 60], // only ovens: as always
+    [[horno({ minutes: undefined, preheat_min: undefined }), pan("fuego medio", 5)], 5], // what an old plan lacks counts as 0
   ]) {
     assert.equal(begin({ ...snap({ dish: "Lomo", steps }), ready_by: 300 * MIN }, 0).ends_at, (300 - min) * MIN);
     assert.equal(planMin(steps), min);
   }
+  const bare = { ...begin(snap({ dish: "Lomo", steps: [pan("fuego medio", 5), horno({ minutes: undefined, preheat_min: undefined })] }), 0), state: "wait_change", step: 1, since: 0 };
+  assert.equal(nextAlarm(bare), NUDGE_MS);
+  assert.equal(apply(bare, "go", 1, 7).ends_at, 7);
 });
 
 test("cook: no preheat waits for the food at once; go during preheat starts the clock early", () => {
