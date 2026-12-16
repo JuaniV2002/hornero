@@ -1746,7 +1746,7 @@ function paintLive() {
 }
 
 function openCook() {
-  if ($('v-cook').hidden) cookBack = ['home', 'plan', 'book', 'today', 'rnew', 'redit', 'more'].find((v) => !$('v-' + v).hidden) || 'home';
+  if ($('v-cook').hidden) cookBack = ['home', 'plan', 'book', 'today', 'rnew', 'redit', 'more', 'mem'].find((v) => !$('v-' + v).hidden) || 'home';
   show('cook');
   paintCook();
 }
@@ -1790,6 +1790,7 @@ $('cook-go').addEventListener('click', async () => {
   if (cook.state === 'paused') { cookAct('resume'); return; }
   if (cook.state !== 'done') { cookAct('go'); return; }
   const id = cook.plan_id;
+  if (id != null && memDirty() && !confirm('¿Salir sin guardar los cambios?')) return; // with no plan it only goes back
   if (!(await cookAct('cancel'))) return;
   if (id != null && !(rows && rows.some((r) => r.id === id))) await loadHistory().catch(() => {});
   const row = id != null && rows && rows.find((r) => r.id === id);
@@ -2406,7 +2407,7 @@ async function loadMem() {
   }
   if (!memBase) paintMem(false); // never repaint over an open editor: it keeps the lines and the base it opened with
 }
-const memDirty = () => !$('v-mem').hidden && memBase && memRows().join('\n') !== memBase.join('\n'); // Back and the tab bar ask the same
+const memDirty = () => (!$('v-mem').hidden || (!$('v-cook').hidden && cookBack === 'mem')) && memBase && memRows().join('\n') !== memBase.join('\n'); // Back, the tab bar and the ways out of a timer opened from here ask the same
 function leaveMem() {
   if (memDirty() && !confirm('¿Salir sin guardar los cambios?')) return;
   memBase = null;
