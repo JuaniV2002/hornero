@@ -19,7 +19,7 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mihornero.com/#site","name":"Hornero","url":"https://mihornero.com/","inLanguage":"es-AR"},{"@type":"WebApplication","name":"Hornero","url":"https://mihornero.com/","image":"https://mihornero.com/icon-512.png","description":"Temperatura, tiempo y nivel de horno para cada plato, para cualquier horno, con reloj y avisos.","applicationCategory":"LifestyleApplication","operatingSystem":"iOS, Android, Web","inLanguage":"es-AR","offers":[{"@type":"Offer","name":"2 recetas para probar","price":"0","priceCurrency":"ARS"},{"@type":"Offer","name":"50 recetas más","price":"5000","priceCurrency":"ARS"}]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mihornero.com/#site","name":"Hornero","url":"https://mihornero.com/","inLanguage":"es-AR"},{"@type":"WebApplication","name":"Hornero","url":"https://mihornero.com/","image":"https://mihornero.com/icon-512.png","description":"Temperatura, tiempo y nivel de horno para cada plato, para cualquier horno, con reloj y avisos.","applicationCategory":"LifestyleApplication","operatingSystem":"iOS, Android, Web","inLanguage":"es-AR","offers":[{"@type":"Offer","name":"2 recetas para probar","price":"0","priceCurrency":"ARS"},{"@type":"Offer","name":"50 recetas más","price":"5000","priceCurrency":"ARS"}]},{"@type":"FAQPage","@id":"https://mihornero.com/#faq","inLanguage":"es-AR","mainEntity":[{"@type":"Question","name":"¿Sirve para horno a gas, eléctrico o con ventilador?","acceptedAnswer":{"@type":"Answer","text":"Sí. Sirve para cualquier horno común de casa, a gas o eléctrico. Si tiene ventilador, el plan te da también la temperatura con ventilador."}},{"@type":"Question","name":"¿Hay que instalar algo?","acceptedAnswer":{"@type":"Answer","text":"No. Hornero se usa desde el navegador. En iPhone, los avisos solo llegan si lo agregás a la pantalla de inicio. En Android también llegan desde el navegador. Agregarlo es gratis."}},{"@type":"Question","name":"¿Es una suscripción?","acceptedAnswer":{"@type":"Answer","text":"No. Tenés 2 recetas gratis para probar. Después podés comprar 50 más por $ 5.000. Es un solo pago y no vencen."}},{"@type":"Question","name":"¿Qué pasa cuando se acaban las 2 gratis?","acceptedAnswer":{"@type":"Answer","text":"Las recetas que guardaste se quedan. Cocinarlas y usar el reloj sigue siendo gratis. Para pedir recetas nuevas necesitás comprar las 50."}},{"@type":"Question","name":"¿Las recetas pueden tener errores?","acceptedAnswer":{"@type":"Answer","text":"Sí. Las hace una inteligencia artificial y puede equivocarse. Las temperaturas y los tiempos son una guía, porque cada horno es distinto."}}]}]}</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <!-- default, not black-translucent: since iOS 26.1 that style draws a haze over the top and sizes the installed app one status bar short (unpainted strip under the tab bar) -->
@@ -153,28 +153,77 @@ html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(sa
 #v-land .title{margin-bottom:8px;text-wrap:balance}
 #v-land a.btn{text-decoration:none}
 .land-go{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:18px} /* side by side from about 450px */
-.land-demo .note{position:relative;z-index:1;margin:0 14px -8px 0;transform:rotate(-1.2deg)} /* the note lies on the card */
-.land-demo .step{margin:0}
+.land-demo .note,.land-ex .note{position:relative;z-index:1;margin:0 14px -8px 0;transform:rotate(-1.2deg)} /* the note lies on the card */
+.land-ex .note{margin:0 0 -8px 14px;transform:rotate(1deg)}
+.land-demo .step,.land-ex .step{margin:0}
+/* Below the first example: each block opens with a typewriter heading */
+#v-land>section,.land-price{margin-top:20px}
+#v-land .sec{margin:0 0 12px}
+.land-steps h3,.land-kept h3{font:700 17px/1.3 var(--f-ui)}
+.land-steps{margin:0;padding:0;list-style:none;display:grid;gap:14px}
+.land-steps li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px}
+.land-steps h3{padding:3px 0 2px} /* first line level with the number */
+.land-stove{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+#v-land .land-stove .sec{margin-bottom:8px}
+.land-kept{display:grid;gap:24px}
+.land-kept>li{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.land-kept h3{margin-bottom:2px}
+/* Pieces of the app laid on the desk: pictures, not controls */
+.land-bit{align-self:start;pointer-events:none;-webkit-user-select:none;user-select:none;transform:rotate(-.8deg)}
+.land-kept>li:nth-child(2) .land-bit{transform:rotate(.7deg)}
+.land-kept>li:nth-child(3) .land-bit{transform:rotate(-.5deg)}
+.land-bit.note{margin:0}
+.land-bit .row{border-bottom:0}
+.land-bit .field{color:var(--ink-2)} /* the placeholder's own color is too faint for text that stays */
+.land-bit .or{margin:8px 0}
+.land-faq .ficha{padding:2px 14px}
+.land-faq details+details{border-top:1px solid #DDD2B4}
+.land-faq summary{position:relative;display:block;margin:0 -8px;padding:16px 42px 16px 8px;border-radius:6px;font-weight:700;cursor:pointer} /* 56px to the finger */
+.land-faq summary:focus-visible{outline-offset:-3px} /* the ring stays on the card and off the answer */
+.land-faq summary::-webkit-details-marker{display:none}
+.land-faq summary::after{content:"";position:absolute;right:16px;top:50%;width:9px;height:9px;margin-top:-8px;border:solid #8C4E28;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+.land-faq [open]>summary::after{margin-top:-3px;transform:rotate(225deg)}
+.land-faq p{padding-bottom:16px;font-size:16px}
 .land-price .opts{margin:0}
 .land-price .sub{margin:10px 2px 0}
 .land-price small{text-wrap:balance}
 .land-foot a:first-child{flex:0 0 100%;justify-content:center;text-align:center} /* a row of its own */
 @media (max-width:389px){.land-foot a{padding:0 3px;font-size:14px}} /* the other three fit one row down to 320 */
 @media (max-width:260px){ /* 200% text on a phone */
-  .land-go,.land-demo .step-top,.land-demo .facts{grid-template-columns:minmax(0,1fr)}
-  .land-demo .oven{width:100%;height:auto}
+  .land-go,.land-demo .step-top,.land-demo .facts,.land-ex .step-top,.land-ex .facts{grid-template-columns:minmax(0,1fr)}
+  .land-demo .oven,.land-ex .stove{width:100%;height:auto}
+  .land-ex .code.fire{font-size:11vw} /* its own size counts on the drawing beside it */
   .land-price .opt{flex-wrap:wrap}
   .land-foot a{min-width:0;overflow-wrap:anywhere}
-  .land-demo .facts div+div{border-left:0;border-top:1px solid #DDD2B4;box-shadow:none}
+  .land-demo .facts div+div,.land-ex .facts div+div{border-left:0;border-top:1px solid #DDD2B4;box-shadow:none}
+  .land-ex .note{margin-left:0}
+  .land-bit{transform:none!important}
+  .land-bit .row .hand{display:block;overflow:visible} /* the note is the point here: show all of it */
+  .land-bit .pad:not(.book,.note){--mx:4px}
+  .land-faq summary{padding-right:28px}
+  .land-faq summary::after{right:10px}
 }
 @media (min-width:900px){
   html:not(.app) main:has(#v-land:not([hidden])){max-width:1000px;padding-top:max(36px,11vh)}
   html:not(.app) body:has(#v-land:not([hidden])) .bar-in{max-width:968px} /* the stitching runs as wide as the page below it */
   #v-land{grid-template-columns:minmax(0,1fr) 400px;column-gap:88px;row-gap:28px;align-items:start}
+  /* Two columns twice: the hero beside its example, the price beside the questions. The rest runs full width. */
+  #v-land>*{grid-column:1 / -1}
+  #v-land>:is(.land-intro,.land-price){grid-column:1}
+  #v-land>:is(.land-demo,.land-faq){grid-column:2}
+  .land-intro{align-self:center}
   #v-land .title{font-size:46px;margin-bottom:14px}
-  .land-intro .sub{font-size:19px;text-wrap:balance}
+  .land-intro .sub,.land-txt .sub{font-size:19px;text-wrap:balance}
   .land-go{max-width:440px;margin-top:26px}
-  .land-demo{grid-column:2;grid-row:1 / span 3}
+  #v-land>section,.land-price{margin-top:48px}
+  #v-land .sec{font-size:28px;margin-bottom:18px}
+  .land-steps,.land-kept{grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 36px}
+  .land-kept{grid-template-rows:auto auto}
+  .land-kept>li{grid-row:span 2;grid-template-rows:subgrid;gap:14px} /* the three pieces start level, however the lines above them break */
+  .land-stove{grid-template-columns:400px minmax(0,1fr);column-gap:88px;align-items:center} /* mirrors the hero: card left, words right */
+  .land-stove .land-ex{grid-area:1 / 1}
+  .land-stove .land-txt{grid-area:1 / 2}
+  #v-land .land-stove .sec{margin-bottom:12px}
   .land-price{max-width:440px}
   .land-foot,.land-foot a:first-child{justify-content:flex-start}
   .land-foot{margin-left:-10px}
@@ -598,14 +647,78 @@ li:last-child>.row{border-bottom:0}
     <text class="lv" data-lv="D" x="9" y="84.1">D</text>
   </svg></div><dl class="facts"><div><dt>Temperatura</dt><dd>200 °C<small>fuerte</small></dd></div><div><dt>Tiempo</dt><dd>50 min</dd></div><div><dt>Nivel</dt><dd>medio</dd></div></dl><ul class="how"><li>Precalentar 10 min</li><li>Si tu horno tiene ventilador, ponelo a 180 °C.</li><li>A los 25 min: dalo vuelta.</li><li>Asadera</li></ul></article>
     </div>
+    <section class="land-how">
+      <h2 class="sec">Cómo funciona</h2>
+      <ol class="land-steps" role="list">
+        <li><span class="n" aria-hidden="true">1</span><div><h3>Escribís el plato</h3><p class="sub">Con tus palabras. «Pollo al horno con papas» alcanza.</p></div></li>
+        <li><span class="n" aria-hidden="true">2</span><div><h3>Ves temperatura, tiempo y nivel</h3><p class="sub">En una ficha por paso, con lo que hay que hacer.</p></div></li>
+        <li><span class="n" aria-hidden="true">3</span><div><h3>Te avisa cuando está</h3><p class="sub">Ponés el reloj y te avisa en el teléfono cuando se cumple el tiempo.</p></div></li>
+      </ol>
+    </section>
+    <section class="land-stove">
+      <div class="land-txt">
+        <h2 class="sec">No es solo horno</h2>
+        <p class="sub">Si el plato va en la hornalla, te dice el fuego, el tiempo y en qué cocinarlo. También arma platos que usan horno y hornalla, y los que no llevan cocción.</p>
+      </div>
+      <div class="land-ex">
+        <div class="pad ruled note">
+          <p class="sub">¿Qué cocinamos hoy?</p>
+          <p class="hand">Huevo frito</p>
+        </div>
+        <article class="ficha step" aria-label="Paso 1 de 1"><h3><span>Freír</span></h3><div class="step-top"><div><p class="code any fire">Hornalla</p></div><svg class="stove" viewBox="0 0 124 112" aria-hidden="true" focusable="false" data-pan="skillet">
+    <rect x="20" y="84" width="102" height="26.5" rx="7" fill="url(#g-steel)" stroke="#9A9184"></rect>
+    <rect x="26" y="79" width="90" height="7" rx="3" fill="url(#g-glass)" stroke="#4A3D33"></rect>
+    <g fill="url(#g-glass)" stroke="#9A9184"><circle cx="46" cy="98" r="5.5"></circle><circle cx="71" cy="98" r="5.5"></circle><circle cx="96" cy="98" r="5.5"></circle></g>
+    <path d="M46 94.5v3.5M71 94.5v3.5M96 94.5v3.5" stroke="#EFEAE0" stroke-width="1.6" stroke-linecap="round"></path>
+    <rect x="53" y="75.5" width="36" height="4" rx="2" fill="#6B594D"></rect>
+    <g class="flame" transform="translate(71 76) scale(1.05 .72)">
+      <path d="M-16 0q-5-7 1-15q6 8 1 15zM-8.5 0q-5-8 1-17q6 9 1 17zM-1 0q-5-9 1-19q6 10 1 19zM6.5 0q-5-8 1-17q6 9 1 17zM14 0q-5-7 1-15q6 8 1 15z"></path>
+      <path class="in" d="M-16 0q-2-4 1-8q3 4 1 8zM-8.5 0q-2-4 1-9q3 5 1 9zM-1 0q-2-5 1-10q3 5 1 10zM6.5 0q-2-4 1-9q3 5 1 9zM14 0q-2-4 1-8q3 4 1 8z"></path>
+    </g>
+    <path d="M37 56.5h68M43 56.5V79M99 56.5V79" fill="none" stroke="#4A3D33" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+    <g class="skillet"><path d="M91 45l27-7" stroke="#8C4E28" stroke-width="5" stroke-linecap="round"></path><path d="M42 41h56l-5 12q-.8 2-3 2H50q-2.2 0-3-2z" fill="url(#g-glass)" stroke="#4A3D33"></path><path d="M41 41h58" stroke="#9A9184" stroke-width="2.2" stroke-linecap="round"></path></g>
+  </svg></div><dl class="facts"><div><dt>Fuego</dt><dd>medio</dd></div><div><dt>Tiempo</dt><dd>4 min</dd></div><div><dt>Recipiente</dt><dd>Sartén</dd></div></dl><ul class="how"><li>Con el aceite ya caliente; la clara tiene que quedar firme.</li></ul></article>
+      </div>
+    </section>
+    <section class="land-keeps">
+      <h2 class="sec">Lo que te guarda</h2>
+      <ul class="land-kept" role="list">
+        <li>
+          <div><h3>El Cuaderno</h3><p class="sub">Guardás las recetas que te gustaron y les anotás cómo salieron.</p></div>
+          <div class="pad book land-bit" aria-hidden="true"><div class="row"><span class="mid"><b>Lasaña de carne</b><span class="info"><span class="pill">Horno</span><span class="pill">Grill</span><span>ayer, para 4</span></span><span class="hand">Salió seca arriba. La próxima, 10° menos.</span></span><span class="go">›</span></div></div>
+        </li>
+        <li>
+          <div><h3>Memoria de la cocina</h3><p class="sub">Lo que anotás de cómo cocinás lo tiene en cuenta en cada plan nuevo.</p></div>
+          <div class="pad ruled note mem land-bit" aria-hidden="true"><ul><li class="hand">La lasaña, mejor a 170 °C y tapada.</li><li class="hand">Mi horno es a gas y dora más del fondo.</li></ul></div>
+        </li>
+        <li>
+          <div><h3>Tus propias recetas</h3><p class="sub">Pegás el texto o usás una foto.</p></div>
+          <div class="land-bit" aria-hidden="true">
+            <div class="pad"><div class="field">Pegala como esté: ingredientes y pasos.</div></div>
+            <p class="or">o</p>
+            <div class="btn btn-wide"><svg viewBox="0 0 24 24"><path d="M4 8h3.5L9 6h6l1.5 2H20v11H4z"/><circle cx="12" cy="13.2" r="3.2"/></svg>Usar una foto</div>
+          </div>
+        </li>
+      </ul>
+    </section>
     <div class="land-price">
-      <h2 class="sr">Precio</h2>
+      <h2 class="sec">Precio</h2>
       <div class="ficha opts">
         <div class="opt"><span>2 recetas para probar</span><b class="price">Gratis</b></div>
         <div class="opt"><span>50 recetas más<small>Un solo pago. Sin suscripción. No vencen.</small></span><b class="price">$&nbsp;5.000</b></div>
       </div>
       <p class="sub">Guardar, cocinar y usar el reloj no gasta recetas.</p>
     </div>
+    <section class="land-faq">
+      <h2 class="sec">Preguntas frecuentes</h2>
+      <div class="ficha">
+        <details><summary>¿Sirve para horno a gas, eléctrico o con ventilador?</summary><p>Sí. Sirve para cualquier horno común de casa, a gas o eléctrico. Si tiene ventilador, el plan te da también la temperatura con ventilador.</p></details>
+        <details><summary>¿Hay que instalar algo?</summary><p>No. Hornero se usa desde el navegador. En iPhone, los avisos solo llegan si lo agregás a la pantalla de inicio. En Android también llegan desde el navegador. Agregarlo es gratis.</p></details>
+        <details><summary>¿Es una suscripción?</summary><p>No. Tenés 2 recetas gratis para probar. Después podés comprar 50 más por $&nbsp;5.000. Es un solo pago y no vencen.</p></details>
+        <details><summary>¿Qué pasa cuando se acaban las 2 gratis?</summary><p>Las recetas que guardaste se quedan. Cocinarlas y usar el reloj sigue siendo gratis. Para pedir recetas nuevas necesitás comprar las 50.</p></details>
+        <details><summary>¿Las recetas pueden tener errores?</summary><p>Sí. Las hace una inteligencia artificial y puede equivocarse. Las temperaturas y los tiempos son una guía, porque cada horno es distinto.</p></details>
+      </div>
+    </section>
     <footer class="links land-foot">
       <a href="/arrepentimiento">BOTÓN DE ARREPENTIMIENTO</a>
       <a href="/terminos">Términos</a>
