@@ -389,7 +389,7 @@ function stepCard(s, i, total) {
 
   const how = h('ul', 'how');
   how.append(h('li', '', s.preheat_min > 0 ? 'Precalentar ' + s.preheat_min + ' min' : 'Sin precalentar'));
-  if (s.program === 'Horno') how.append(h('li', '', 'Con ventilador, ' + (s.temp_c - 20) + ' °C.'));
+  if (s.program === 'Horno') how.append(h('li', '', 'Si tu horno tiene ventilador, ponelo a ' + (s.temp_c - 20) + ' °C.'));
   for (const r of Array.isArray(s.reminders) ? s.reminders : []) how.append(h('li', '', 'A los ' + r.at_min + ' min: ' + r.text.charAt(0).toLowerCase() + r.text.slice(1).replace(/\.?$/, '.')));
   if (s.accessory) how.append(h('li', '', ACC[s.accessory] ? ACC[s.accessory][1] : s.accessory));
   if (s.note) how.append(h('li', '', s.note));
