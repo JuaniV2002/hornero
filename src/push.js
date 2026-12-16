@@ -66,7 +66,7 @@ export async function sendPush(env, jwk, sub, message, now = Date.now()) {
       method: "POST",
       redirect: "manual", // only the push service itself gets the message
       headers: {
-        Authorization: await vapidAuth(sub.endpoint, jwk, env.VAPID_SUBJECT || "https://hornero.hornero-jyb.workers.dev", now),
+        Authorization: await vapidAuth(sub.endpoint, jwk, env.VAPID_SUBJECT || "https://mihornero.com", now),
         "Content-Encoding": "aes128gcm",
         "Content-Type": "application/octet-stream",
         TTL: String(message.ttl ?? 3600),

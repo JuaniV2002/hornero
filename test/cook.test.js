@@ -358,14 +358,14 @@ const vapidKey = async () => {
 test("push: the VAPID header is an ES256 JWT for the push service's origin, signed by the key it names", async () => {
   const jwk = await vapidKey();
   const now = Date.parse("2026-12-10T12:00:00Z");
-  const h = await vapidAuth("https://web.push.apple.com/QGuQyavXutnMH", jwk, "https://hornero.hornero-jyb.workers.dev", now);
+  const h = await vapidAuth("https://web.push.apple.com/QGuQyavXutnMH", jwk, "https://mihornero.com", now);
   const [, t, k] = h.match(/^vapid t=([^,]+), k=(.+)$/);
   assert.equal(k, publicKey(jwk));
   const [head, body, sig] = t.split(".");
   assert.deepEqual(JSON.parse(new TextDecoder().decode(unb64u(head))), { typ: "JWT", alg: "ES256" });
   const claims = JSON.parse(new TextDecoder().decode(unb64u(body)));
   assert.equal(claims.aud, "https://web.push.apple.com");
-  assert.equal(claims.sub, "https://hornero.hornero-jyb.workers.dev");
+  assert.equal(claims.sub, "https://mihornero.com");
   assert.ok(claims.exp > now / 1000 && claims.exp <= now / 1000 + 24 * 3600);
   const pub = await crypto.subtle.importKey("raw", unb64u(k), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, unb64u(sig), new TextEncoder().encode(`${head}.${body}`)));

@@ -8,9 +8,9 @@
   // What the Worker prints, kept 7 days. invocation_logs stays off: it would store every request's IP and X-Hornero-Code (the
   // house code, which Cloudflare does not redact).
   "observability": { "logs": { "enabled": true, "invocation_logs": false } },
-  "workers_dev": true, // https://hornero.hornero-jyb.workers.dev
+  "workers_dev": false, // retired: the household also uses mihornero.com, with its code
   "preview_urls": false, // no URL per version
-  "routes": [{ "pattern": "mihornero.com", "custom_domain": true }], // the public address; the one above stays for the phones that installed it
+  "routes": [{ "pattern": "mihornero.com", "custom_domain": true }], // the public address
   "assets": {
     "directory": "./public/",
     "run_worker_first": ["/api/*"]
@@ -32,7 +32,7 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Cook"] }],
   // Web Push (src/push.js). The key pair is the secret VAPID_PRIVATE_KEY (scripts/vapid.mjs); without it there are no pushes.
   // The subject is how a push service reaches whoever sends: the app's own URL, no personal address.
-  "vars": { "VAPID_SUBJECT": "https://hornero.hornero-jyb.workers.dev" },
+  "vars": { "VAPID_SUBJECT": "https://mihornero.com" },
   // Migrations go before the deploy: without 0013 every route that asks the model fails, the household's too.
   // Sign-in codes by email (src/login.js), signed with the secret LOGIN_SECRET (openssl rand -base64 32). Needs Workers Paid: the
   // free plan only mails addresses verified in the account. AI use is capped per account (migration 0013) and across all accounts
