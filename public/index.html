@@ -192,7 +192,6 @@ html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(sa
 @media (max-width:260px){ /* 200% text on a phone */
   .land-go,.land-demo .step-top,.land-demo .facts,.land-ex .step-top,.land-ex .facts{grid-template-columns:minmax(0,1fr)}
   .land-demo .oven,.land-ex .stove{width:100%;height:auto}
-  .land-ex .code.fire{font-size:11vw} /* its own size counts on the drawing beside it */
   .land-price .opt{flex-wrap:wrap}
   .land-foot a{min-width:0;overflow-wrap:anywhere}
   .land-demo .facts div+div,.land-ex .facts div+div{border-left:0;border-top:1px solid #DDD2B4;box-shadow:none}
@@ -435,6 +434,7 @@ li:last-child>.row{border-bottom:0}
 .slip b+span{flex:1;min-width:0;font-weight:700;font-size:15.5px}
 @media (max-width:374px){.facts dd{font-size:21px}} /* fuerte, 120 min, Cacerola in one line */
 /* The smallest phones: a word in place of a code needs the room. */
+@media (max-width:300px){.step-top:has(.fire){grid-template-columns:minmax(0,1fr)}.step-top:has(.fire) .fire{font-size:11vw}} /* very large text: the drawing goes below "Hornalla" */
 @media (max-width:340px){
   .brand{font-size:20px;gap:6px}
   .facts dd{font-size:18px}
