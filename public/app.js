@@ -95,12 +95,12 @@ const PACK = 'hornero_pack';   // {at, left}: they went to Mercado Pago to pay a
 const DEMO = new URLSearchParams(location.search).has('demo');
 const DEMO_ANY = DEMO && new URLSearchParams(location.search).has('recetas'); // the demo of an account: plans for any oven
 let launch = new URLSearchParams(location.search).get('v'); // ?v=today from the push, read once after the gate
-if (launch) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
+if (launch) history.replaceState(history.state, '', location.pathname + location.search.replace(/[?&]v=[^&]*/, '').replace(/^&/, '?') + location.hash);
 // Back from Mercado Pago: /?pago=1 plus what it adds. Read once and taken off the address; the demo keeps its address.
 const pago = (() => {
   const q = new URLSearchParams(location.search);
   if (q.get('pago') !== '1') return null;
-  if (!DEMO) history.replaceState(null, '', location.pathname);
+  if (!DEMO) history.replaceState(history.state, '', location.pathname);
   return { status: q.get('status'), id: q.get('order_id') || '' };
 })();
 const $ = (id) => document.getElementById(id);
@@ -109,8 +109,13 @@ $('v-land').hidden = !LAND;
 // No pinch zoom in the installed app (they asked): iOS ignores user-scalable=no, but not a cancelled gesture. In a browser, zoom stays.
 document.addEventListener('gesturestart', (e) => { if (standalone()) e.preventDefault(); });
 // Keyboard open = the visible height drops well below the page's; times scale, so a pinch zoom is not taken for one.
-window.visualViewport?.addEventListener('resize', () =>
-  document.documentElement.classList.toggle('typing', visualViewport.height * visualViewport.scale < document.documentElement.clientHeight * 0.75));
+window.visualViewport?.addEventListener('resize', () => {
+  const root = document.documentElement;
+  const was = root.classList.contains('typing');
+  const now = root.classList.toggle('typing', visualViewport.height * visualViewport.scale < root.clientHeight * 0.75);
+  // Safari leaves the top bar out of view when the keyboard closes, until something scrolls.
+  if (was && !now) requestAnimationFrame(() => { scrollBy(0, 1); scrollBy(0, -1); });
+});
 const key = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase().normalize('NFC'); // same as the server's cache key
 const h = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -218,6 +223,7 @@ const signedOut = () => !$('v-gate').hidden || !$('v-land').hidden;
 let bookY = 0; // notebook scroll, restored when coming back from a plan or an added recipe
 let editRow = null; // the row whose recipe v-redit is editing; null while adding a new one
 function show(view, back) {
+  if ($('sure').open) $('sure').close(); // its question was about the screen being left
   if (!$('v-book').hidden && view !== 'book') bookY = scrollY;
   const lit = document.querySelector('.tab[aria-current]');
   // a class set as the view unhides plays its animation once; the next show() sets it again or takes it off
@@ -229,6 +235,7 @@ function show(view, back) {
   const form = view === 'rnew' || view === 'redit' || view === 'mem' || view === 'more';
   $('back').hidden = view !== 'plan' && view !== 'today' && view !== 'cook' && !form;
   $('back').textContent = view === 'cook' || (view === 'redit' && editRow) ? 'Volver' : from === 'book' ? 'Cuaderno' : 'Cocinar';
+  guard();
   const tab = view === 'cook' ? lit && lit.dataset.go : view === 'plan' || form ? from : view === 'today' ? 'home' : view;
   paintLive();
   wake();
@@ -245,6 +252,32 @@ function show(view, back) {
   scrollTo(0, 0);
   if (view === 'book') refreshBook();
 }
+
+// The phone's Back is the in-app one: while #back shows, the page sits on one extra history entry (the guard), and leaving that entry is the tap.
+let moving = false; // a history move of our own is on its way: its popstate is not the user's
+const inside = () => !$('back').hidden || (LAND && !$('v-gate').hidden); // the sign-in has no #back: over the landing, it returns there
+function guard() {
+  if (moving) return; // its popstate calls here again
+  const on = !!history.state?.guard, need = inside();
+  if (need && !on) {
+    history.scrollRestoration = 'manual'; // of this entry and the guard: show() places the scroll
+    history.pushState({ guard: true }, '');
+  } else if (on && !need) { moving = true; history.back(); }
+}
+function popped() {
+  const ours = moving;
+  moving = false;
+  if (!ours && inside()) {
+    moving = true; // a show() in here must not push
+    const d = [...document.querySelectorAll('dialog[open]')].at(-1); // the question can be over another sheet
+    if (d) d.close(); else if ($('back').hidden) show('land'); else $('back').click();
+    // Still inside (they cancelled, or the screen before has a Back too): return to the same guard. Chrome's Back skips one pushed with no tap.
+    if (inside()) return history.forward();
+    moving = false;
+  }
+  guard();
+}
+addEventListener('popstate', popped);
 
 // The screen stays on while they read a plan or the timer. iOS drops the lock in the background: resume() asks again.
 let wakeLock = null; // the lock, or its request in flight
@@ -439,7 +472,10 @@ function summary(steps) {
 }
 
 function openPlan(row, origin, cached, onRecipe) {
+  let draft = current && current.id === row.id && noteOpen() && $('note-input').value.trim() !== (current.note || '').trim() ? $('note-input').value : null; // this plan repainted under a note they are writing
+  if (noteLost.has(row.id)) { draft ??= noteLost.get(row.id); noteLost.delete(row.id); }
   current = row;
+  planStale = false;
   freshRecipe = null;
   from = origin;
   const plan = row.plan, steps = plan.steps;
@@ -473,9 +509,12 @@ function openPlan(row, origin, cached, onRecipe) {
   $('pt-recipe').checked = !!onRecipe;
   $('fav').hidden = row.recipe_src === 'mine'; // always in Recetas; the way out is deleting it
   paintFav();
-  paintNote(false);
+  paintNote(draft !== null);
   show('plan');
+  if (draft !== null) { $('note-input').value = draft; memFit($('note-input')); } // sized once visible
 }
+let planStale = false; // its recipe changed while the plan was under a timer or the form
+const backToPlan = () => (planStale || noteLost.has(current.id) ? openPlan(current, from, true, $('pt-recipe').checked) : show('plan'));
 
 function paintFav() {
   $('fav').setAttribute('aria-pressed', String(current.favorite));
@@ -661,7 +700,7 @@ function paintNote(editing) {
   $('note-form').hidden = !editing;
   $('note-acts').hidden = editing;
   $('note-edit').textContent = note ? 'Editar nota' : 'Agregar nota';
-  if (editing) { $('note-input').value = note; memFit($('note-input')); $('note-input').focus(); }
+  if (editing) { $('note-input').value = noteOut && noteOut.id === current.id ? noteOut.note : note; memFit($('note-input')); $('note-input').focus(); }
 }
 $('note-input').addEventListener('input', (e) => memFit(e.target));
 
@@ -711,7 +750,7 @@ $('fav').addEventListener('click', async () => {
 
 $('del').addEventListener('click', async () => {
   const { id } = current;
-  if (!confirm('¿Borrar ' + $('plan-dish').textContent + ' del cuaderno?' + (current.favorite ? ' También se va de tus recetas.' : ''))) return;
+  if (!(await sure('¿Borrar ' + $('plan-dish').textContent + ' del cuaderno?' + (current.favorite ? ' También se va de tus recetas.' : ''), 'Sí, borrar'))) return;
   $('del').disabled = true;
   try {
     await api('/api/history/' + encodeURIComponent(id), null, 'DELETE');
@@ -728,22 +767,37 @@ $('del').addEventListener('click', async () => {
 });
 
 $('note-edit').addEventListener('click', () => paintNote(true));
-$('note-cancel').addEventListener('click', () => paintNote(false));
+// The one on its way to the server, { id, note }; and by plan, what a failed save left after they moved on (the plan opens with it)
+let noteOut = null;
+const noteLost = new Map();
+// Open, or under the recipe form or a timer opened from here
+const noteOpen = () => (!$('v-plan').hidden || (editRow && !$('v-redit').hidden) || (!$('v-cook').hidden && (cookBack === 'plan' || (editRow && cookBack === 'redit'))))
+  && !$('note-form').hidden;
+const noteDirty = () => noteOpen() && ![(current.note || '').trim(), noteOut && noteOut.id === current.id ? noteOut.note : null].includes($('note-input').value.trim());
+$('note-cancel').addEventListener('click', async () => { if (!noteDirty() || (await memSure())) paintNote(false); });
 $('note-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const { id } = current, note = $('note-input').value.trim();
   $('note-save').disabled = true;
+  noteOut = { id, note };
   try {
     const adjusting = (await update(id, { note }))?.adjusting === true; // the server started adjusting this row's plan to the note
     patchRow(id, { note });
-    if (current && current.id === id) paintNote(false);
+    if (current && current.id === id && ($('note-form').hidden || $('note-input').value.trim() === note)) paintNote(false); // what they typed meanwhile stays open
     if (cook?.plan_id === id) loadCook(); // a note may have closed its finished cooking
     toast(!note ? 'Nota borrada' : adjusting ? 'Nota guardada. Ajusto el plan para la próxima.' : 'Nota guardada');
     if (adjusting) setTimeout(() => adjusted(id), DEMO ? 3500 : 30_000); // the server gives it about 30 s
   } catch (e) {
-    // the editor stays open so what they wrote is not lost
-    if (!(e instanceof AuthError)) toast(e.message);
+    if (e instanceof AuthError) return;
+    // what they wrote is not lost: the editor stays open, or opens with it when they come back to this plan
+    if (current && current.id === id && noteOpen()) toast(e.message);
+    else {
+      noteLost.set(id, note);
+      if (current && current.id === id && !$('v-plan').hidden) { openPlan(current, from, true, $('pt-recipe').checked); toast(e.message); }
+      else toast('No pude guardar la nota. Quedó escrita en el plan.');
+    }
   } finally {
+    noteOut = null;
     $('note-save').disabled = false;
   }
 });
@@ -753,7 +807,9 @@ async function adjusted(id) {
   const was = current && current.id === id ? planOf(current) : null;
   try { await loadHistory(); } catch { return; }
   if (!$('v-book').hidden) renderBook();
-  else if (!$('v-plan').hidden && was && current.id === id && planOf(current) !== was && $('note-form').hidden) {
+  if (!was || current.id !== id || planOf(current) === was) return;
+  if ($('v-plan').hidden) planStale = true; // under a timer or the recipe form: repainted on the way back
+  else if ($('note-form').hidden) {
     const y = scrollY;
     openPlan(current, from, true, $('pt-recipe').checked);
     scrollTo(0, y);
@@ -950,12 +1006,13 @@ async function refreshBook() {
 
 $('f-all').addEventListener('change', renderBook);
 $('f-fav').addEventListener('change', renderBook);
-for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => (memDirty() && !confirm('¿Salir sin guardar los cambios?') ? null : show(t.dataset.go)));
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', async () => { if (await canLeave()) show(t.dataset.go); });
 $('back').addEventListener('click', () => {
   if (!$('v-rnew').hidden) show(from, true);
   else if (!$('v-redit').hidden) leaveRedit();
   else if (!$('v-cook').hidden) leaveCook();
   else if (!$('v-mem').hidden) leaveMem();
+  else if (noteDirty()) memSure().then((ok) => { if (ok) show(from, true); });
   else show(from, true);
 });
 
@@ -1206,11 +1263,16 @@ $('ask-mine').addEventListener('click', () => openRnew('home'));
 
 const lines = (v) => v.split('\n').map((l) => l.trim()).filter(Boolean);
 const reditFields = ['r-title', 'r-yield', 'r-ing', 'r-steps'];
+const reditText = () => reditFields.map((id) => $(id).value).join('\0');
+let reditWas = ''; // what the form was filled with: an edit asks before it is dropped only when the text changed
 let reditFlow = 0, reditSaving = false, savingId = null; // which form is open; one save at a time, so no duplicate row; the row an edit save is writing
+const reditLost = new Map(); // by row id (null: a new recipe), what a failed save left after they moved on; the form opens with it
+const putRedit = (text) => text.split('\0').forEach((v, i) => { $(reditFields[i]).value = v; });
 function reditBusy(on) {
   $('redit').hidden = $('redit-drop').hidden = on && !editRow;
   $('redit-wait').hidden = !on || !!editRow; // an edit is a plain write: the button waits instead
   $('redit-save').disabled = on;
+  for (const id of reditFields) $(id).readOnly = on; // what is typed now would not be in the save
   $('redit-save').textContent = on && editRow ? 'Guardando…' : editRow ? 'Guardar cambios' : 'Guardar receta';
 }
 function openRedit(row, f) {
@@ -1218,6 +1280,8 @@ function openRedit(row, f) {
   $('redit-title').textContent = row ? 'Editar receta' : 'Revisá la receta';
   $('redit-drop').textContent = row ? 'Cancelar' : 'Descartar';
   fillRedit(f);
+  const id = row ? row.id : null;
+  if (reditLost.has(id) && (row || !f.title)) { putRedit(reditLost.get(id)); reditLost.delete(id); }
   $('redit-err').hidden = true;
   reditFlow++;
   reditBusy(!!row && savingId === row.id); // this row's last edit is still being saved: wait, then refill
@@ -1229,23 +1293,31 @@ function fillRedit(f) {
   $('r-yield').value = f.servings || '';
   $('r-ing').value = (f.ingredients || []).map(String).join('\n');
   $('r-steps').value = (f.steps || []).map(String).join('\n');
+  reditWas = reditText();
 }
-function leaveRedit() {
-  if (editRow) { show('plan'); return; }
-  if ($('redit-wait').hidden && reditFields.some((id) => $(id).value.trim()) && !confirm('¿Descartar esta receta?')) return;
-  show(from, true);
+// Open, or under a timer opened from here; text already on its way to the server is not lost (reditLost)
+const reditOpen = () => !$('v-redit').hidden || (!$('v-cook').hidden && cookBack === 'redit');
+const reditDirty = () => reditOpen()
+  && (editRow ? savingId !== editRow.id && reditText() !== reditWas : $('redit-wait').hidden && reditFields.some((id) => $(id).value.trim()));
+const reditSure = () => (editRow ? memSure() : sure('¿Descartar esta receta?', 'Sí, descartar'));
+async function leaveRedit() {
+  if (reditDirty() && !(await reditSure())) return;
+  if (editRow) backToPlan(); else show(from, true);
 }
+// The tab bar and "Listo" on a timer leave whatever is open: true when nothing typed is lost, or they said yes
+const canLeave = async () => (reditDirty() ? reditSure() : memDirty() || noteDirty() ? memSure() : true);
 $('redit-drop').addEventListener('click', leaveRedit);
 $('redit').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (reditSaving) return;
   const flow = reditFlow, here = () => flow === reditFlow && !$('v-redit').hidden; // still on this form
+  const under = () => flow === reditFlow && !$('v-cook').hidden && cookBack === 'redit'; // or under a timer opened from it
   const err = (msg) => { $('redit-err').textContent = msg; $('redit-err').hidden = false; };
   const body = { dish: $('r-title').value.trim(), servings: $('r-yield').value.trim(), ingredients: lines($('r-ing').value), steps: lines($('r-steps').value) };
   if (!body.dish) { err('Ponele un título.'); $('r-title').focus(); return; }
   if (!body.ingredients.length && !body.steps.length) { err('Falta al menos un ingrediente o un paso.'); $('r-ing').focus(); return; }
   $('redit-err').hidden = true;
-  const edit = editRow;
+  const edit = editRow, text = reditText();
   reditSaving = true;
   savingId = edit ? edit.id : null;
   reditBusy(true);
@@ -1257,18 +1329,29 @@ $('redit').addEventListener('submit', async (e) => {
       // Edit reopened on this row while saving: it shows the old text, so a second save would undo this one
       if (flow !== reditFlow && editRow && editRow.id === edit.id) fillRedit({ title: row.dish, ...row.recipe });
       // still on the form, or already back on this plan (left while saving): show the edited recipe
-      if (current && current.id === edit.id && (here() || !$('v-plan').hidden)) openPlan(current, from, true, true);
+      if (current && current.id === edit.id) {
+        if (here() || !$('v-plan').hidden) openPlan(current, from, true, true);
+        else { planStale = true; if (under()) cookBack = 'plan'; }
+      }
     } else {
       const row = toRow(await api('/api/history', body));
       if (!row) throw new Error('No pude guardar la receta. Probá de nuevo.');
       if (rows) rows = [row, ...rows.filter((r) => r.id !== row.id)];
       keep();
       if (here()) openPlan(row, from, true);
+      else if (under()) cookBack = 'book'; // saved: "Volver" must not bring back a form that would save it twice
       else if (!$('v-book').hidden) renderBook();
     }
     toast('Receta guardada');
   } catch (e) {
-    if (!(e instanceof AuthError)) { if (here()) err(e.message); else toast(e.message); } // the form comes back with everything that was typed
+    if (e instanceof AuthError) return;
+    if (here()) err(e.message); // the form comes back with everything that was typed
+    else if (under()) toast(e.message);
+    else if (edit && editRow && editRow.id === edit.id && reditOpen()) { putRedit(text); err(e.message); } // reopened on this row meanwhile, locked: it gets the text back
+    else {
+      reditLost.set(edit ? edit.id : null, text);
+      toast('No pude guardar la receta. Quedó escrita en "' + (edit ? 'Editar receta' : $('rnew-hand').textContent.trim()) + '".');
+    }
   } finally {
     reditSaving = false;
     savingId = null;
@@ -1522,7 +1605,7 @@ $('gate-form').addEventListener('submit', async (e) => {
 });
 
 $('out').addEventListener('click', async () => {
-  if (!confirm('¿Cerrar sesión en este teléfono?')) return;
+  if (!(await sure('¿Cerrar sesión en este teléfono?', 'Sí, cerrar sesión'))) return;
   $('out').disabled = true;
   // While the session still answers: this phone stops getting the account's avisos. Best effort, the server drops a dead subscription anyway.
   if (avSub) await api('/api/push/sub', { endpoint: avSub.endpoint }, 'DELETE').catch(() => {});
@@ -1567,7 +1650,7 @@ $('fb-form').addEventListener('submit', async (e) => {
   }
 });
 $('acct-del').addEventListener('click', async () => {
-  if (!confirm('¿Borrar la cuenta de ' + who + '? Se borran tu Cuaderno con todas sus recetas, la Memoria de la cocina y las recetas que te quedan por usar, aunque las hayas pagado. No se puede deshacer.')) return;
+  if (!(await sure('¿Borrar la cuenta de ' + who + '? Se borran tu Cuaderno con todas sus recetas, la Memoria de la cocina y las recetas que te quedan por usar, aunque las hayas pagado. No se puede deshacer.', 'Sí, borrar la cuenta'))) return;
   $('acct-del').disabled = $('out').disabled = true;
   try {
     // Nothing is taken from this phone before the answer: the server drops the account's subscriptions with it.
@@ -1777,7 +1860,7 @@ function openCook() {
 
 function leaveCook() {
   if (cookBack === 'today') goToday();
-  else if (cookBack === 'plan' && current) show('plan');
+  else if (cookBack === 'plan' && current) backToPlan();
   else show(cookBack === 'plan' ? 'home' : cookBack, true);
 }
 
@@ -1785,7 +1868,7 @@ function leaveCook() {
 async function cookLaunch() {
   await loadCook();
   if (cook) openCook();
-  else if (cookLoaded) { show('home'); toast('No hay ninguna cocción en marcha'); }
+  else if (cookLoaded) { if (await canLeave()) show('home'); toast('No hay ninguna cocción en marcha'); }
 }
 
 async function cookAct(action) {
@@ -1813,20 +1896,24 @@ $('cook-go').addEventListener('click', async () => {
   if (cook.state === 'scheduled' && srvNow() >= cook.ends_at) { loadCook(); return; } // already started: a go now would skip the preheat
   if (cook.state === 'paused') { cookAct('resume'); return; }
   if (cook.state !== 'done') { cookAct('go'); return; }
-  const id = cook.plan_id;
-  if (id != null && memDirty() && !confirm('¿Salir sin guardar los cambios?')) return; // with no plan it only goes back
+  const id = cook.plan_id, at = cook.started_at;
+  const ours = noteDirty() && current.id === id && !reditDirty(); // the note being written is this plan's: it opens with it
+  if (id != null && !ours && !(await canLeave())) return; // with no plan it only goes back
+  if (!cook || cook.started_at !== at) return; // the other phone started another one under the question
   if (!(await cookAct('cancel'))) return;
   if (id != null && !(rows && rows.some((r) => r.id === id))) await loadHistory().catch(() => {});
   const row = id != null && rows && rows.find((r) => r.id === id);
   if (!row) { leaveCook(); return; }
   openPlan(row, cookBack === 'book' ? 'book' : 'home', true); // "Anotar cómo salió": the plan with its note open
-  paintNote(true);
+  if ($('note-form').hidden) paintNote(true);
 });
 $('cook-pause').addEventListener('click', () => cookAct('pause'));
 $('cook-cancel').addEventListener('click', async () => {
   if (!cook) return;
   if (cook.state === 'done') { if (await cookAct('cancel')) leaveCook(); return; }
-  if (!confirm(cook.state === 'scheduled' ? '¿Cancelar la cocción programada? No te vamos a avisar.' : '¿Cancelar la cocción? Se apagan los avisos, ' + (cook.plan.steps.every(isStove) ? 'el fuego' : cook.plan.steps.some(isStove) ? 'el horno y el fuego' : 'el horno') + ' no.')) return;
+  const at = cook.started_at;
+  if (!(await sure(cook.state === 'scheduled' ? '¿Cancelar la cocción programada? No te vamos a avisar.' : '¿Cancelar la cocción? Se apagan los avisos, ' + (cook.plan.steps.every(isStove) ? 'el fuego' : cook.plan.steps.some(isStove) ? 'el horno y el fuego' : 'el horno') + ' no.', 'Sí, cancelar'))) return;
+  if (!cook || cook.started_at !== at || cook.state === 'done') return; // it ended, or the other phone started another one, under the question
   if (await cookAct('cancel')) { leaveCook(); toast('Cocción cancelada'); }
 });
 $('cook-now-ok').addEventListener('click', (e) => { nowDone = e.currentTarget.dataset.k; paintCook(); });
@@ -2001,6 +2088,24 @@ for (const d of document.querySelectorAll('.sheet')) {
   });
   for (const b of d.querySelectorAll('[data-close]')) b.addEventListener('click', () => d.close());
 }
+
+// The app's own question, true only from its "Sí". Not confirm(): after one Back on our entry, Safari answers false to every one without showing it.
+let sureDone = null;
+function sure(msg, yes) {
+  if (sureDone) return Promise.resolve(false);
+  const d = $('sure'), end = msg.lastIndexOf('?') + 1;
+  $('sure-title').textContent = msg.slice(0, end);
+  $('sure-more').textContent = msg.slice(end).trim();
+  $('sure-more').hidden = end === msg.length;
+  $('sure-yes').textContent = yes;
+  if (typeof d.showModal === 'function') d.showModal(); else d.open = true;
+  $('sure-title').focus();
+  return new Promise((r) => (sureDone = r));
+}
+const sureEnd = (yes) => { const r = sureDone; sureDone = null; if (r) r(yes); };
+$('sure-yes').addEventListener('click', () => { sureEnd(true); $('sure').close(); });
+$('sure').addEventListener('close', () => sureEnd(false));
+
 $('bell').addEventListener('click', () => openAvisos(false));
 $('bell').addEventListener('animationend', (e) => e.currentTarget.classList.remove('swing')); // or it rings again when the bell unhides
 
@@ -2085,7 +2190,7 @@ $('av-test').addEventListener('click', async (e) => {
   }
 });
 $('av-off').addEventListener('click', async () => {
-  if (!confirm('¿Desactivar los avisos en este teléfono?')) return;
+  if (!(await sure('¿Desactivar los avisos en este teléfono?', 'Sí, desactivar'))) return;
   const { endpoint } = subBody();
   if (avSub) await avSub.unsubscribe().catch(() => {});
   // a row the server keeps by mistake goes at the next push: the push service answers 410
@@ -2102,7 +2207,7 @@ if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.addEventListe
   if (typeof u !== 'string' || signedOut()) return;
   const v = new URL(u, location.href).searchParams.get('v');
   if (v === 'cook') cookLaunch();
-  else if (v === 'today') goToday();
+  else if (v === 'today') canLeave().then((ok) => { if (ok) goToday(); });
 });
 
 /* Demo backend (?demo): canned answers, changes live in memory until reload.
@@ -2387,12 +2492,13 @@ async function demoApi(path, body, method) {
    base is what the editor opened with: the server reads deletions and edits against it, not against what is stored by then. */
 let mem = null, memErr = ''; // null until the first load
 let memBase = null; // the lines the editor opened with; null while reading
+let memLost = null; // { lines, base }: what a failed save left after they moved on; the editor opens with it
 const MEM_MAX = 10;
 const memFit = (t) => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; };
 const memBoxes = () => [...$('mem-list').querySelectorAll('textarea')];
 const memRows = () => [...new Set(memBoxes().map((t) => t.value.replace(/\s+/g, ' ').trim()).filter(Boolean))];
 function memRow(l, first) { // one line of the editor; with no line, the empty one for something new
-  const li = h('li'), t = h('textarea', l && l.mine ? 'hand' : '');
+  const li = h('li'), t = h('textarea', l && !l.mine ? '' : 'hand');
   t.rows = 1;
   t.maxLength = 140;
   t.value = l ? l.text : '';
@@ -2402,8 +2508,10 @@ function memRow(l, first) { // one line of the editor; with no line, the empty o
   return li;
 }
 function paintMem(editing) {
-  const lines = mem ? mem.lines : [], full = lines.length >= MEM_MAX;
-  memBase = editing ? lines.map((l) => l.text) : null;
+  const stored = mem ? mem.lines : [], lost = editing ? memLost : null;
+  if (lost) memLost = null;
+  const lines = lost ? lost.lines.map((text) => stored.find((l) => l.text === text) || { text, mine: true }) : stored, full = lines.length >= MEM_MAX;
+  memBase = lost ? lost.base : editing ? lines.map((l) => l.text) : null;
   $('mem-list').replaceChildren(...(editing ? [...lines.map(memRow), ...(full ? [] : [memRow(null, !lines.length)])] : lines.map((l) => h('li', l.mine ? 'hand' : '', l.text))));
   $('mem-list').hidden = !editing && !lines.length;
   if (who) $('mem-sub').textContent = 'Lo que anotás de cómo cocinás. Lo tengo en cuenta en cada plan nuevo.'; // only the household's memory learns by itself
@@ -2431,15 +2539,17 @@ async function loadMem() {
   }
   if (!memBase) paintMem(false); // never repaint over an open editor: it keeps the lines and the base it opened with
 }
-const memDirty = () => (!$('v-mem').hidden || (!$('v-cook').hidden && cookBack === 'mem')) && memBase && memRows().join('\n') !== memBase.join('\n'); // Back, the tab bar and the ways out of a timer opened from here ask the same
-function leaveMem() {
-  if (memDirty() && !confirm('¿Salir sin guardar los cambios?')) return;
+const memOpen = () => memBase && (!$('v-mem').hidden || (!$('v-cook').hidden && cookBack === 'mem'));
+const memDirty = () => memOpen() && !$('mem-save').disabled && memRows().join('\n') !== memBase.join('\n'); // Back, and whatever else leaves (canLeave), ask the same; not about lines already on their way to the server (memLost)
+const memSure = () => sure('¿Salir sin guardar los cambios?', 'Sí, salir');
+async function leaveMem() {
+  if (memDirty() && !(await memSure())) return;
   memBase = null;
   show('book', true);
 }
 $('mem-open').addEventListener('click', () => { from = 'book'; memBase = null; show('mem'); loadMem(); });
 $('mem-edit').addEventListener('click', () => (mem ? paintMem(true) : loadMem()));
-$('mem-cancel').addEventListener('click', () => paintMem(false));
+$('mem-cancel').addEventListener('click', async () => { if (!memDirty() || (await memSure())) paintMem(false); });
 $('mem-list').addEventListener('input', (e) => {
   const t = e.target, all = memBoxes();
   if (/[\r\n]/.test(t.value)) t.value = t.value.replace(/\s*[\r\n]+\s*/g, ' '); // a pasted line break stays inside its line
@@ -2455,16 +2565,24 @@ $('mem-list').addEventListener('keydown', (e) => { // Enter moves on instead of 
 $('mem-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!memBase) return;
-  $('mem-save').disabled = true;
+  const base = memBase, lines = memRows();
+  const busy = (on) => { // one save at a time: what is typed now would not be in it, and no other editor opens meanwhile
+    $('mem-save').disabled = $('mem-edit').disabled = on;
+    for (const t of memBoxes()) t.readOnly = on;
+  };
+  busy(true);
   try {
-    mem = await api('/api/memory', { lines: memRows(), base: memBase });
-    if (!$('v-mem').hidden) paintMem(false);
+    mem = await api('/api/memory', { lines, base });
+    paintMem(false); // also under a timer
     toast('Memoria guardada');
   } catch (err) {
-    // the editor stays open so what they wrote is not lost
-    if (!(err instanceof AuthError)) toast(err.message);
+    if (err instanceof AuthError) return;
+    if (memOpen()) { toast(err.message); return; } // the editor stays open so what they wrote is not lost
+    memLost = { lines, base };
+    if (!$('v-mem').hidden) { paintMem(true); toast(err.message); }
+    else toast('No pude guardar la memoria. Quedó escrita en "Memoria de la cocina".');
   } finally {
-    $('mem-save').disabled = false;
+    busy(false);
   }
 });
 
@@ -2541,7 +2659,7 @@ let flash = ''; // why the last page reloaded to the gate
 try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLASH); } catch {}
 // Back from a legal page opened in Más.
 const mas = location.hash === '#mas';
-if (mas) history.replaceState(null, '', location.pathname + location.search);
+if (mas) history.replaceState(history.state, '', location.pathname + location.search);
 if (pago) showPago();
 else if (localStorage.getItem(KEY) || who) {
   if (!DEMO) try { rows = JSON.parse(localStorage.getItem(CACHE)).map(toRow).filter(Boolean); } catch { rows = null; }
@@ -2582,4 +2700,4 @@ function resume() {
   if (req && req.err && req.net && !$('v-plan').hidden) getRecipe(current);
 }
 document.addEventListener('visibilitychange', resume);
-addEventListener('pageshow', (e) => { if (e.persisted) resume(); });
+addEventListener('pageshow', (e) => { if (e.persisted) { moving = false; guard(); resume(); } });

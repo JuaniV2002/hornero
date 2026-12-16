@@ -940,6 +940,48 @@ test("app: a 401 says the account is gone only after a delete whose answer was l
   assert.deepEqual(await after([DEL, 0], ["/api/cook", 200], [DEL, 401]), ["mail"]); // it never arrived
 });
 
+test("app: the phone's Back is the in-app one, on one guard entry", async () => {
+  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const src = js.match(/^let moving = .*\nconst inside = .*\nfunction guard\([\s\S]*?\n}\nfunction popped\([\s\S]*?\n}\n/m)[0];
+  const entries = [null]; // the state of each entry of the page
+  let at = 0, asked = 0, yes = false, left = false;
+  const go = (n) => setImmediate(() => { // a history move is async, and only then tells the page
+    if (at + n < 0) left = true; else if (at + n < entries.length) { at += n; app.popped(); }
+  });
+  const history = { get state() { return entries[at]; }, pushState: (s) => { entries.splice(++at, Infinity, s); }, back: () => go(-1), forward: () => go(1) };
+  const dialog = { open: false, close: () => { dialog.open = false; } };
+  const gate = { hidden: true };
+  // two inner screens: "mem" asks before leaving for the root, "cook" was opened over it
+  let view = "root";
+  const back = { hidden: true, click: () => { if (view === "cook") show("mem"); else { asked++; if (yes) show("root"); } } };
+  const app = new Function("$", "history", "LAND", "show", "document", `${src} return { guard, popped };`)(
+    (id) => (id === "v-gate" ? gate : back), history, true, (v) => show(v), { querySelectorAll: () => (dialog.open ? [dialog] : []) });
+  const show = (v) => { view = v; gate.hidden = v !== "gate"; back.hidden = v === "root" || v === "land" || v === "gate"; app.guard(); };
+  const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+  const press = async () => { go(-1); await settle(); };
+  const now = () => [view, at, entries.length];
+
+  show("mem");
+  assert.deepEqual(now(), ["mem", 1, 2]);
+  await press(); await press(); // cancelled twice: it asks each time, on the same guard
+  assert.deepEqual([...now(), asked], ["mem", 1, 2, 2]);
+  show("cook"); await press(); // the screen before is an inner one too
+  assert.deepEqual([...now(), asked], ["mem", 1, 2, 2]);
+  dialog.open = true; await press(); // Back closes the sheet and nothing else
+  assert.deepEqual([...now(), asked, dialog.open], ["mem", 1, 2, 2, false]);
+  yes = true; await press();
+  assert.deepEqual([view, at, asked], ["root", 0, 3]);
+
+  show("mem"); show("root"); show("mem"); await settle(); // in again before our own back() lands
+  assert.deepEqual([...now(), asked], ["mem", 1, 2, 3]);
+  show("root"); show("mem"); show("root"); await settle();
+  assert.deepEqual([view, at, asked, left], ["root", 0, 3, false]);
+  show("gate"); await press(); // the sign-in opened over the landing
+  assert.deepEqual([view, at, left], ["land", 0, false]);
+  await press(); // no dead press at the root
+  assert.equal(left, true);
+});
+
 test("prompt: a hornalla step before the oven gets at most two reminders from the model: the app adds the third", () => {
   assert.match(SYSTEM_PROMPT, /hasta 3 por paso \(2 si es de hornalla y el siguiente va al horno: la app suma el de prenderlo\)/);
 });
@@ -2705,4 +2747,165 @@ test("share: the recipe as a WhatsApp message keeps temperature and time, never 
   assert.match(mixed, /_Hornalla: fuego fuerte/);
   assert.match(mixed, /^- Cocción: 180 °C, 35 min, con el horno precalentado\.$/m);
   assert.match(mixed, /sin ventilador/);
+});
+
+test("phone: the app's question is true only from its yes button; any other close, or a second question meanwhile, is false", async () => {
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const els = {};
+  const $ = (id) => (els[id] ??= { on: {}, addEventListener(t, f) { this.on[t] = f; }, focus() {}, showModal() { this.open = true; }, close() { this.open = false; this.on.close(); } });
+  const a = src.indexOf("let sureDone"), b = src.indexOf("$('bell').addEventListener", a);
+  const sure = new Function("$", src.slice(a, b) + "; return sure;")($);
+  const yes = sure("¿Borrar Flan?", "Sí, borrar");
+  assert.equal($("sure-more").hidden, true);
+  assert.equal(await sure("¿Otra?", "Sí"), false);
+  assert.equal($("sure-title").textContent, "¿Borrar Flan?"); // the second one never replaces what is being asked
+  $("sure-yes").on.click();
+  assert.equal(await yes, true);
+  const no = sure("¿Borrar Flan? También se va de tus recetas.", "Sí, borrar"); // an old yes must not answer this one
+  assert.equal($("sure-more").textContent, "También se va de tus recetas.");
+  $("sure").close();
+  assert.equal(await no, false);
+});
+
+test("phone: a yes about one cooking never cancels another one, nor one that ended under the question", async () => {
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const a = src.indexOf("$('cook-go').addEventListener"), b = src.indexOf("$('cook-now-ok')", a);
+  const run = async (id, first, then) => {
+    const on = {}, acts = [];
+    const $ = (k) => ({ addEventListener: (_, f) => (on[k] = f) });
+    const env = { $, acts, first, then };
+    new Function("env", `let cook = env.first, rows = [], cookBack = "home";
+      const { $ } = env, isStove = () => false, srvNow = () => 0, loadCook = () => {}, loadHistory = async () => {}, leaveCook = () => {}, toast = () => {}, openPlan = () => {}, paintNote = () => {}, noteDirty = () => false, reditDirty = () => false, current = null;
+      const sure = async () => { cook = env.then; return true; }, canLeave = sure;
+      const cookAct = async (w) => { env.acts.push(w); return true; };
+      ` + src.slice(a, b))(env);
+    await on[id]();
+    return acts;
+  };
+  const A = { state: "running", started_at: 1, plan_id: 7, plan: { steps: [] } }, done = { ...A, state: "done" }, B = { ...A, started_at: 2 };
+  assert.deepEqual(await run("cook-cancel", A, A), ["cancel"]);
+  assert.deepEqual(await run("cook-cancel", A, B), []);
+  assert.deepEqual(await run("cook-cancel", A, done), []);
+  assert.deepEqual(await run("cook-cancel", A, null), []);
+  assert.deepEqual(await run("cook-go", done, done), ["cancel"]);
+  assert.deepEqual(await run("cook-go", done, B), []);
+});
+
+test("phone: leaving a recipe form asks only when typed text would be lost", async () => {
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const a = src.indexOf("const reditFields = "), b = src.indexOf("function reditBusy", a);
+  const c = src.indexOf("function fillRedit", b), d = src.indexOf("$('redit-drop').addEventListener", c);
+  const els = {};
+  const $ = (id) => (els[id] ??= { value: "", hidden: true });
+  const f = new Function("$", `let editRow = null, from = "book", cookBack = "home", yes = false, note = false; const log = [];
+    const sure = async (m) => { log.push(m); return yes; }, memDirty = () => false, noteDirty = () => note, memSure = () => sure("cambios"), show = (v) => log.push(v), backToPlan = () => show("plan");
+    ` + src.slice(a, b) + src.slice(c, d) + `
+    return { log, fillRedit, leaveRedit, canLeave, set: (o) => { if ("editRow" in o) editRow = o.editRow; if ("yes" in o) yes = o.yes; if ("cookBack" in o) cookBack = o.cookBack; if ("savingId" in o) savingId = o.savingId; if ("note" in o) note = o.note; } };`)($);
+  const said = () => f.log.splice(0);
+  const flan = { title: "Flan", servings: "4", ingredients: ["leche"], steps: ["Batir."] };
+  $("v-redit").hidden = false;
+  f.set({ editRow: { id: 7 } });
+  f.fillRedit(flan);
+  await f.leaveRedit();
+  assert.deepEqual(said(), ["plan"]); // nothing changed: no question
+  $("r-steps").value += "\nHornear.";
+  await f.leaveRedit();
+  assert.deepEqual(said(), ["cambios"]); // "No" stays on the form
+  assert.equal(await f.canLeave(), false); // the tab bar asks too
+  said();
+  $("v-redit").hidden = true;
+  assert.equal(await f.canLeave(), true); // some other screen: the old form is nobody's business
+  $("v-cook").hidden = false;
+  f.set({ cookBack: "redit" });
+  assert.equal(await f.canLeave(), false); // under a timer opened from the form
+  said();
+  $("v-redit").hidden = false;
+  f.set({ savingId: 7 });
+  await f.leaveRedit();
+  assert.deepEqual(said(), ["plan"]); // being saved
+  f.set({ savingId: null, yes: true });
+  await f.leaveRedit();
+  assert.deepEqual(said(), ["cambios", "plan"]);
+  f.set({ editRow: null });
+  f.fillRedit(flan); // a recipe just read from a photo was never saved
+  await f.leaveRedit();
+  assert.deepEqual(said(), ["¿Descartar esta receta?", "book"]);
+  f.fillRedit({});
+  await f.leaveRedit();
+  assert.deepEqual(said(), ["book"]);
+  f.set({ note: true, yes: false });
+  assert.equal(await f.canLeave(), false); // a note typed in a plan
+  assert.deepEqual(said(), ["cambios"]);
+  f.set({ editRow: { id: 7 } });
+  f.fillRedit(flan);
+  $("r-steps").value += "\nHornear.";
+  assert.equal(await f.canLeave(), false);
+  assert.deepEqual(said(), ["cambios"]); // the note and the form over it: one question
+});
+
+test("phone: a note being written counts as unsaved wherever its plan is underneath", () => {
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const a = src.indexOf("let noteOut = "), b = src.indexOf("$('note-cancel')", a);
+  const els = {};
+  const $ = (id) => (els[id] ??= { value: "", hidden: true, disabled: false });
+  const dirty = new Function("$", "editRow", "cookBack", "out", `const current = { id: 3, note: "Rico" };` + src.slice(a, b) + "noteOut = out; return !!noteDirty();");
+  const on = (view, editRow = null, cookBack = "home", out = null) => {
+    for (const v of ["v-plan", "v-redit", "v-cook"]) $(v).hidden = v !== view;
+    return dirty($, editRow, cookBack, out);
+  };
+  $("note-input").value = "Más sal";
+  assert.equal(on("v-plan"), false); // the editor is closed
+  $("note-form").hidden = false;
+  assert.equal(on("v-plan"), true);
+  assert.equal(on("v-redit", { id: 1 }), true);
+  assert.equal(on("v-redit"), false); // a new recipe has no plan under it
+  assert.equal(on("v-cook", null, "plan"), true);
+  assert.equal(on("v-cook", null, "book"), false);
+  assert.equal(on("v-book"), false);
+  assert.equal(on("v-plan", null, "home", { id: 3, note: "Más sal" }), false); // being saved
+  assert.equal(on("v-plan", null, "home", { id: 3, note: "Más" }), true); // typed after tapping "Guardar"
+  assert.equal(on("v-plan", null, "home", { id: 4, note: "Más sal" }), true); // another plan's note is being saved
+  $("note-input").value = "Rico ";
+  assert.equal(on("v-plan"), false); // same text
+});
+
+test("phone: a memory save that fails after they moved on gives the lines back", async () => {
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const a = src.indexOf("let mem = null, memErr"), b = src.indexOf("/* Install: how to put Hornero", a);
+  const els = {};
+  const el = (id) => (els[id] ??= { hidden: true, disabled: false, kids: [], on: {}, focus() {}, addEventListener(t, f) { this.on[t] = f; }, replaceChildren(...k) { this.kids = k; }, append(k) { this.kids.push(k); }, querySelectorAll() { return this.kids.flatMap((li) => li.kids || []).filter((t) => t.tag === "textarea"); } });
+  const h = (tag) => ({ tag, value: "", style: {}, readOnly: false, kids: [], setAttribute() {}, focus() {}, append(k) { this.kids.push(k); } });
+  let answer;
+  const said = [];
+  const m = new Function("$", "h", "api", "toast", `let who = null, from = "book", cookBack = "home"; const sure = async () => false, show = (v) => { $("v-mem").hidden = v !== "mem"; }, when = String; class AuthError extends Error {}
+    ` + src.slice(a, b) + `
+    return { memDirty, leaveMem, paintMem, boxes: memBoxes, rows: memRows, lost: () => memLost, set: (v) => { mem = v; } };`)(el, h, () => new Promise((ok, no) => { answer = { ok, no }; }), (t) => said.push(t));
+  const line = { text: "El pan, con vapor", mine: true };
+  m.set({ lines: [line] });
+  const open = () => { el("v-mem").hidden = false; m.paintMem(true); };
+  const save = () => el("mem-form").on.submit({ preventDefault() {} });
+  open();
+  m.boxes()[0].value = "El pan, sin vapor";
+  assert.ok(m.memDirty());
+  let done = save();
+  assert.ok(m.boxes().every((t) => t.readOnly)); // what is typed now would not be in it
+  assert.equal(el("mem-edit").disabled, true);
+  assert.equal(!!m.memDirty(), false); // on its way: leaving asks nothing
+  answer.no(new Error("Sin conexión"));
+  await done;
+  assert.equal(m.rows()[0], "El pan, sin vapor"); // still there, still editable
+  assert.ok(m.memDirty() && !m.boxes()[0].readOnly);
+  done = save();
+  await m.leaveMem();
+  answer.no(new Error("Sin conexión"));
+  await done;
+  assert.match(said.at(-1), /Quedó escrita/);
+  open();
+  assert.deepEqual(m.rows(), ["El pan, sin vapor"]);
+  assert.ok(m.memDirty()); // against the lines it first opened with
+  assert.equal(m.lost(), null);
+  done = save();
+  answer.ok({ lines: [{ text: "El pan, sin vapor", mine: true }] });
+  await done;
+  assert.equal(m.boxes().length, 0); // saved: back to reading
 });
