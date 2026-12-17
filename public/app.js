@@ -106,6 +106,7 @@ const pago = (() => {
 const $ = (id) => document.getElementById(id);
 const LAND = !document.documentElement.classList.contains('app'); // decided in the page's head, before the first paint
 $('v-land').hidden = !LAND;
+const ABOUT = location.pathname === '/conocer'; // the landing's own address: it shows even to someone signed in
 // No pinch zoom in the installed app (they asked): iOS ignores user-scalable=no, but not a cancelled gesture. In a browser, zoom stays.
 document.addEventListener('gesturestart', (e) => { if (standalone()) e.preventDefault(); });
 // Keyboard open = the visible height drops well below the page's; times scale, so a pinch zoom is not taken for one.
@@ -2653,7 +2654,12 @@ paintInstall();
 /* Start */
 // A phone's first visit: install first, sign in once. Not over the landing: there, it waits for Empezar.
 const firstInstall = () => { if (PLAT !== 'desktop' && !standalone() && !seen(INS_SEEN)) openInstall(); };
-$('land-go').addEventListener('click', () => { gate('mail'); firstInstall(); });
+$('land-go').addEventListener('click', () => {
+  if (ABOUT && (localStorage.getItem(KEY) || who)) return location.assign('/'); // already in: the app
+  if (ABOUT) history.replaceState(history.state, '', '/'); // from here on it is the app: a reload must not bring the landing back
+  gate('mail');
+  firstInstall();
+});
 $('demo').hidden = !DEMO;
 let flash = ''; // why the last page reloaded to the gate
 try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLASH); } catch {}
@@ -2661,6 +2667,7 @@ try { flash = sessionStorage.getItem(FLASH) || ''; sessionStorage.removeItem(FLA
 const mas = location.hash === '#mas';
 if (mas) history.replaceState(history.state, '', location.pathname + location.search);
 if (pago) showPago();
+else if (ABOUT) show('land');
 else if (localStorage.getItem(KEY) || who) {
   if (!DEMO) try { rows = JSON.parse(localStorage.getItem(CACHE)).map(toRow).filter(Boolean); } catch { rows = null; }
   if (!DEMO) try { today = JSON.parse(localStorage.getItem(TODAY)); } catch { today = null; }

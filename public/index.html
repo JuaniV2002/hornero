@@ -30,10 +30,11 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <script>
 // The landing comes in the page itself: it paints at once, and search engines read it. Whoever uses the app, and the installed app, never see it.
+// /conocer (public/_redirects) is this same page with the landing for everyone: the address for ads and links.
 try {
   const q = new URLSearchParams(location.search);
-  if (q.has('demo') || q.get('v') || q.get('pago') === '1' || navigator.standalone === true || matchMedia('(display-mode: standalone)').matches
-    || localStorage.getItem('hornero_code') || localStorage.getItem('hornero_email') || sessionStorage.getItem('hornero_flash')) document.documentElement.classList.add('app');
+  if (location.pathname !== '/conocer' && (q.has('demo') || q.get('v') || q.get('pago') === '1' || navigator.standalone === true || matchMedia('(display-mode: standalone)').matches
+    || localStorage.getItem('hornero_code') || localStorage.getItem('hornero_email') || sessionStorage.getItem('hornero_flash'))) document.documentElement.classList.add('app');
 } catch {}
 </script>
 <script defer src="app.js"></script>
