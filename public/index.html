@@ -149,7 +149,7 @@ p.links a{display:inline;padding:13px 0}
 /* Landing: what a signed-out browser visitor sees. Installed or signed-in phones never get here. */
 html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(safe-area-inset-bottom))} /* no tab bar to clear */
 .app #v-land{display:none}
-#v-land{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+#v-land{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 #v-land .title{margin-bottom:8px;text-wrap:balance}
 #v-land a.btn{text-decoration:none}
 .land-go{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:18px} /* side by side from about 450px */
@@ -157,15 +157,15 @@ html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(sa
 .land-ex .note{margin:0 0 -8px 14px;transform:rotate(1deg)}
 .land-demo .step,.land-ex .step{margin:0}
 /* Below the first example: each block opens with a typewriter heading */
-#v-land>section,.land-price{margin-top:20px}
-#v-land .sec{margin:0 0 12px}
+#v-land>section,.land-price{margin-top:14px}
+#v-land .sec{margin:0 0 10px}
 .land-steps h3,.land-kept h3{font:700 17px/1.3 var(--f-ui)}
-.land-steps{margin:0;padding:0;list-style:none;display:grid;gap:14px}
+.land-steps{margin:0;padding:0;list-style:none;display:grid;gap:10px}
 .land-steps li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px}
 .land-steps h3{padding:3px 0 2px} /* first line level with the number */
-.land-stove{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.land-stove{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 #v-land .land-stove .sec{margin-bottom:8px}
-.land-kept{display:grid;gap:24px}
+.land-kept{display:grid;gap:18px}
 .land-kept>li{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .land-kept h3{margin-bottom:2px}
 /* Pieces of the app laid on the desk: pictures, not controls */
@@ -178,12 +178,12 @@ html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(sa
 .land-bit .or{margin:8px 0}
 .land-faq .ficha{padding:2px 14px}
 .land-faq details+details{border-top:1px solid #DDD2B4}
-.land-faq summary{position:relative;display:block;margin:0 -8px;padding:16px 42px 16px 8px;border-radius:6px;font-weight:700;cursor:pointer} /* 56px to the finger */
+.land-faq summary{position:relative;display:block;margin:0 -8px;padding:13px 42px 13px 8px;border-radius:6px;font-weight:700;cursor:pointer} /* 56px to the finger */
 .land-faq summary:focus-visible{outline-offset:-3px} /* the ring stays on the card and off the answer */
 .land-faq summary::-webkit-details-marker{display:none}
 .land-faq summary::after{content:"";position:absolute;right:16px;top:50%;width:9px;height:9px;margin-top:-8px;border:solid #8C4E28;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
 .land-faq [open]>summary::after{margin-top:-3px;transform:rotate(225deg)}
-.land-faq p{padding-bottom:16px;font-size:16px}
+.land-faq p{padding-bottom:13px;font-size:16px}
 .land-price .opts{margin:0}
 .land-price .sub{margin:10px 2px 0}
 .land-price small{text-wrap:balance}
@@ -203,9 +203,9 @@ html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(sa
   .land-faq summary::after{right:10px}
 }
 @media (min-width:900px){
-  html:not(.app) main:has(#v-land:not([hidden])){max-width:1000px;padding-top:max(36px,11vh)}
+  html:not(.app) main:has(#v-land:not([hidden])){max-width:1000px;padding-top:max(28px,7vh)}
   html:not(.app) body:has(#v-land:not([hidden])) .bar-in{max-width:968px} /* the stitching runs as wide as the page below it */
-  #v-land{grid-template-columns:minmax(0,1fr) 400px;column-gap:88px;row-gap:28px;align-items:start}
+  #v-land{grid-template-columns:minmax(0,1fr) 400px;column-gap:72px;row-gap:22px;align-items:start}
   /* Two columns twice: the hero beside its example, the price beside the questions. The rest runs full width. */
   #v-land>*{grid-column:1 / -1}
   #v-land>:is(.land-intro,.land-price){grid-column:1}
@@ -214,12 +214,12 @@ html:not(.app) main:has(#v-land:not([hidden])){padding-bottom:calc(28px + env(sa
   #v-land .title{font-size:46px;margin-bottom:14px}
   .land-intro .sub,.land-txt .sub{font-size:19px;text-wrap:balance}
   .land-go{max-width:440px;margin-top:26px}
-  #v-land>section,.land-price{margin-top:48px}
-  #v-land .sec{font-size:28px;margin-bottom:18px}
-  .land-steps,.land-kept{grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 36px}
+  #v-land>section,.land-price{margin-top:32px}
+  #v-land .sec{font-size:28px;margin-bottom:14px}
+  .land-steps,.land-kept{grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 32px}
   .land-kept{grid-template-rows:auto auto}
   .land-kept>li{grid-row:span 2;grid-template-rows:subgrid;gap:14px} /* the three pieces start level, however the lines above them break */
-  .land-stove{grid-template-columns:400px minmax(0,1fr);column-gap:88px;align-items:center} /* mirrors the hero: card left, words right */
+  .land-stove{grid-template-columns:400px minmax(0,1fr);column-gap:72px;align-items:center} /* mirrors the hero: card left, words right */
   .land-stove .land-ex{grid-area:1 / 1}
   .land-stove .land-txt{grid-area:1 / 2}
   #v-land .land-stove .sec{margin-bottom:12px}
