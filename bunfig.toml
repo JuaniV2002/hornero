@@ -1,0 +1,6 @@
+# Bun's built-in linter (Bun 1.5+): `bun lint`. Nothing to install.
+
+[lint.rules]
+# `catch {}` is on purpose here, and so is the hole in `[, '?']`.
+"no-empty" = ["warn", { allowEmptyCatch = true }]
+"no-sparse-arrays" = "off"
